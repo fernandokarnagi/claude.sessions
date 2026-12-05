@@ -13,7 +13,13 @@ the running server is using.
 
 import pytest
 
-from server import agents, index
+from server import agents, app, index
+
+
+@pytest.fixture(autouse=True)
+def _testclient_host(monkeypatch):
+    """TestClient sends Host: testserver; allow it in tests only."""
+    monkeypatch.setattr(app, "_LOCAL_HOSTS", app._LOCAL_HOSTS | {"testserver"})
 
 # What a Claude Code agent file actually looks like: YAML frontmatter naming
 # the agent and saying when to use it, then the system prompt as the body.

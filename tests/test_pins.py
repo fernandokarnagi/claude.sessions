@@ -14,7 +14,7 @@ never touched.
 import pytest
 from fastapi.testclient import TestClient
 
-from server import pins, summarizer, tasks
+from server import bqr, pins, summarizer, tasks
 from server.app import app
 
 SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -25,6 +25,11 @@ OTHER = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 def scratch(tmp_path, monkeypatch):
     monkeypatch.setattr(pins, "_PATH", str(tmp_path / "pins.json"))
     monkeypatch.setattr(tasks, "_PATH", str(tmp_path / "tasks.json"))
+    # Pinning a session that is linked to a bid also writes a note to
+    # Presales.AI (see app.api_add_pin). Nothing here is linked, and this keeps
+    # it that way — the real .bqr.json must not decide whether these tests make
+    # a network call.
+    monkeypatch.setattr(bqr, "_PATH", str(tmp_path / "bqr.json"))
 
     # Pinning writes a task through the summarizer; the real one shells out to
     # `claude`. Stubbed here so the endpoint tests stay offline and fast.

@@ -242,7 +242,12 @@ def parse_prompt(screen: str) -> Optional[dict]:
                 question, q_idx = cand, j
                 break
         has_pointer = any(o["selected"] for o in opts)
-        has_hint = any(h in question.lower() for h in _QUESTION_HINTS)
+        # The hint alone also matches prose ("To proceed, I need you to
+        # confirm: 1. … 2. …"), which lingers on screen after it's answered.
+        # A live gate is the last thing drawn, so a later REPL message means
+        # this run is history.
+        has_hint = (any(h in question.lower() for h in _QUESTION_HINTS)
+                    and not _repl_moved_on(lines, r["start"] + len(opts)))
         if has_pointer or has_hint:
             chosen = (r, question, q_idx)
     if chosen is None:
@@ -283,6 +288,25 @@ def parse_prompt(screen: str) -> Optional[dict]:
 
 # Glyphs that mark the start of a *previous* REPL message (not part of the box).
 _STOP_GLYPHS = ("⏺", "✻", "✽", "●", "❯", "⎿", ">")
+
+# Glyphs that only the Claude REPL draws for a new message after a list: a
+# reply, a turn-done marker, a tool result, or a user turn / input box.
+_MOVED_ON_GLYPHS = ("⏺", "✻", "⎿", "❯")
+
+
+def _repl_moved_on(lines: list[str], after: int) -> bool:
+    """True when a REPL message starts below line index `after`.
+
+    `❯ 2. No` is a menu option, not a user turn, so it doesn't count.
+    """
+    for ln in lines[after:]:
+        s = _strip(ln)
+        if not s.startswith(_MOVED_ON_GLYPHS):
+            continue
+        if s.startswith("❯") and re.match(r"\d+\.", s[1:].strip()):
+            continue
+        return True
+    return False
 
 
 def _unbox(line: str) -> str:

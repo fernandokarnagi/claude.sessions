@@ -145,7 +145,7 @@ I deliberately kept this boring. The whole point was to ship something useful in
 
 **Frontend — plain static files. No build step.**
 
-Just `index.html`, `session.html`, `search.html`, one `app.js`, and one `style.css`. No React, no bundler, no `node_modules` black hole. The frontend uses **adaptive polling** — it refreshes roughly every second while any session is active, backs off to every five seconds when everything's idle, and pauses entirely when the tab is hidden. I evaluated WebSockets for push, but honestly, adaptive polling won on simplicity and was indistinguishable in feel.
+Just `index.html`, `session.html`, `search.html`, one `app.js`, and one `style.css`. No React, no bundler, no `node_modules` black hole. The frontend uses **adaptive polling** — it refreshes roughly every second while any session is active, backs off to every five seconds when everything's idle, and pauses entirely when the tab is hidden. Later I added push anyway: a small SSE feed that says only "session X changed", so the page refetches the moment a transcript moves. Polling stayed as the fallback.
 
 **State — flat JSON files, gitignored**
 

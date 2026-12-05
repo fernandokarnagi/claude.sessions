@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Cost · Agent OS</title>
   <link rel="icon" href="/static/favicon.svg?v=1" type="image/svg+xml" />
-  <link rel="stylesheet" href="/static/style.css?v=194" />
+  <link rel="stylesheet" href="/static/style.css?v=237" />
 </head>
 <body>
   <header class="topbar">
@@ -15,6 +15,24 @@
     <span class="meta" id="meta"></span>
   </header>
   <main>
+    <div class="cost-filters" id="filters">
+      <label>range
+        <select id="fPreset">
+          <option value="">all time</option>
+          <option value="today">today</option>
+          <option value="7">last 7 days</option>
+          <option value="30">last 30 days</option>
+          <option value="90">last 90 days</option>
+          <option value="month">this month</option>
+          <option value="custom">custom</option>
+        </select>
+      </label>
+      <label>from <input type="date" id="fStart" data-f="start" /></label>
+      <label>to <input type="date" id="fEnd" data-f="end" /></label>
+      <label>project <select id="fProject" data-f="project"></select></label>
+      <label>model <select id="fModel" data-f="model"></select></label>
+      <button class="cost-tab" id="fClear" type="button">reset</button>
+    </div>
     <div id="summary" class="cost-summary"></div>
     <div class="cost-tabs" id="tabs">
       <button class="cost-tab current" data-group="project">By project</button>
@@ -31,7 +49,7 @@
       model in <code>server/.prices.json</code>.
     </p>
   </main>
-  <script src="/static/app.js?v=194"></script>
+  <script src="/static/app.js?v=237"></script>
   <script>renderTopNav("cost"); Cost.init();</script>
 </body>
 </html>

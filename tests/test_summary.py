@@ -97,6 +97,64 @@ def test_as_task_uses_the_task_prompt(tmp_path, monkeypatch):
     assert "follow-up message the user should send back" in seen["prompt"]
 
 
+# ---- pinned message -> note headline -----------------------------------------
+
+def test_note_headline_uses_the_headline_prompt(tmp_path, monkeypatch):
+    monkeypatch.setattr(parser, "SUMMARIZER_CWD", str(tmp_path / "sumcwd"))
+    monkeypatch.setattr(summarizer, "_delete_throwaway", lambda sid: None)
+    seen = {}
+
+    async def fake_exec(*args, **kwargs):
+        seen["prompt"] = args[-1]
+        return _FakeProc(b'{"result":"The licence price is held to 30 September.",'
+                         b'"session_id":"throw-3"}')
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    out = asyncio.run(summarizer.as_note_headline("price holds to 30 Sep", "user"))
+    assert out == "The licence price is held to 30 September."
+    assert "ONE sentence" in seen["prompt"]
+    assert "from the user" in seen["prompt"]
+
+
+def test_note_headline_is_trimmed_to_one_plain_line(tmp_path, monkeypatch):
+    """The tracker shows this line collapsed, on one row. A heading marker or a
+    second paragraph would come out as syntax at the top of the bid record."""
+    monkeypatch.setattr(parser, "SUMMARIZER_CWD", str(tmp_path / "sumcwd"))
+    monkeypatch.setattr(summarizer, "_delete_throwaway", lambda sid: None)
+
+    async def fake_exec(*args, **kwargs):
+        return _FakeProc(b'{"result":"## **Price held to 30 September.**\\n\\nAlso: '
+                         b'the resiliency track is unowned.","session_id":"t"}')
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    assert asyncio.run(summarizer.as_note_headline("x")) == "Price held to 30 September."
+
+
+def test_a_long_headline_is_cut_at_a_word(tmp_path, monkeypatch):
+    monkeypatch.setattr(parser, "SUMMARIZER_CWD", str(tmp_path / "sumcwd"))
+    monkeypatch.setattr(summarizer, "_delete_throwaway", lambda sid: None)
+    long = ("the submission date moved again " * 20).strip()
+
+    async def fake_exec(*args, **kwargs):
+        return _FakeProc(b'{"result":"' + long.encode() + b'","session_id":"t"}')
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    out = asyncio.run(summarizer.as_note_headline("x"))
+    assert len(out) <= summarizer.HEADLINE_MAX_CHARS + 1
+    assert out.endswith("…")
+    assert not out.endswith(" …")
+
+
+def test_no_headline_when_the_model_is_silent(tmp_path, monkeypatch):
+    monkeypatch.setattr(parser, "SUMMARIZER_CWD", str(tmp_path / "sumcwd"))
+
+    async def fake_exec(*args, **kwargs):
+        return _FakeProc(b"")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    assert asyncio.run(summarizer.as_note_headline("x")) is None
+
+
 def test_summarize_queues_the_generated_text(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from server import app as appmod, tasks

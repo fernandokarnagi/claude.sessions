@@ -22,6 +22,13 @@ server/.pins.json
 server/.workflows.json
 server/.ollama_usage.json
 server/.descriptions.json
+# Which bid (BQR no) each session is working — a local link, not the bid itself.
+server/.bqr.json
+# Presales.AI API token for the BQR link. A secret.
+server/.presales_token
+# Company host for Presales.AI, and the personal draft signature. Local only.
+server/.presales.json
+server/.signature.html
 server/.budgets.json
 # Local rate overrides: your own prices, not the ones in prices.py.
 server/.prices.json
@@ -51,3 +58,7 @@ graphify-out/
 
 # Playwright MCP scratch output (console/page dumps from browser debugging)
 .playwright-mcp/
+
+# M365 config (client/tenant ids) and Mailbox matches. Bodies are never stored.
+server/.m365.json
+server/.emails.json

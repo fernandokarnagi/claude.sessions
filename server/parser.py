@@ -126,6 +126,13 @@ def _project_label(cwd: Optional[str], path: str) -> str:
     return "/" + raw.lstrip("-").replace("-", "/")
 
 
+# Event types that carry a `message` but are not part of the conversation.
+# api-request-blob is Claude Code's copy of what it sent the API — system
+# prompt, past turns and all, with no timestamp. Read as transcript, every
+# prompt shows twice and the system prompt shows as a message.
+NOT_TRANSCRIPT = {"api-request-blob"}
+
+
 def _iter_events(path: str):
     """Yield parsed JSON objects from a transcript, skipping bad lines."""
     with open(path, "r", encoding="utf-8") as fh:
@@ -134,9 +141,12 @@ def _iter_events(path: str):
             if not line:
                 continue
             try:
-                yield json.loads(line)
+                evt = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if isinstance(evt, dict) and evt.get("type") in NOT_TRANSCRIPT:
+                continue
+            yield evt
 
 
 def _short(text: Any) -> str:
@@ -195,6 +205,11 @@ def render_blocks(evt: dict) -> list[dict]:
     content = msg.get("content")
     ts = evt.get("timestamp")
     out: list[dict] = []
+
+    # Claude Code files a finished background run as a user message; show it
+    # as what it is, not as raw XML under your name.
+    if role == "user" and _is_task_notification(content):
+        return [{"kind": "agent", "ts": ts, "text": _task_note_text(_text_of(content))}]
 
     if isinstance(content, str):
         return [{"kind": role, "ts": ts, "text": content}]
@@ -266,6 +281,10 @@ def _build_summary(path: str) -> dict:
     # nothing else until the run finishes, so this set — not the file's mtime —
     # is what tells us the session is delegating rather than idle.
     open_agents: dict[str, str] = {}   # tool_use_id -> description
+    # Background runs: agentId -> the tool_use_id that launched it. Their
+    # tool_result comes back at once; the run ends at its task-notification,
+    # which names the agentId (its tool-use-id can differ once resumed).
+    async_agents: dict[str, str] = {}
     # Agent/Task calls dispatched since the last user prompt, and when that
     # prompt landed. Together they say which runs belong to the task in hand —
     # the roster is scoped to those, so it answers "what is it farming out
@@ -305,6 +324,13 @@ def _build_summary(path: str) -> dict:
                 created_at = ts
             last_ts = ts
 
+        # A background run's end is not a tool_result: Claude Code queues a
+        # task-notification naming its agentId (queue-operation, then an
+        # attachment, sometimes a user message). Any of them closes the run.
+        if not evt.get("isSidechain"):
+            for done in _finished_task_ids(evt):
+                open_agents.pop(async_agents.pop(done, ""), None)
+
         msg = evt.get("message")
         if isinstance(msg, dict):
             # Track the real running model. Skip "<synthetic>" (subagent/system
@@ -339,9 +365,16 @@ def _build_summary(path: str) -> dict:
                 # A new user prompt starts a new task. Claude files tool
                 # results as user messages too — those continue the turn they
                 # answer, so only a real instruction resets the ledger.
-                if role == "user" and not evt.get("isMeta") and _is_prompt(content):
+                # A task-notification is Claude Code reporting a finished
+                # background run, not an instruction: it must not reset the task.
+                if role == "user" and not _is_task_notification(content) and not evt.get("isMeta") and _is_prompt(content):
                     turn_agents = set()
                     turn_started = ts or turn_started
+                # A background launch is answered at once ("async_launched")
+                # while the run keeps going — that result must not close it.
+                tur = evt.get("toolUseResult")
+                launched = (tur.get("agentId") if isinstance(tur, dict)
+                            and tur.get("status") == "async_launched" else None)
                 if isinstance(content, list):
                     for b in content:
                         if not isinstance(b, dict):
@@ -352,7 +385,11 @@ def _build_summary(path: str) -> dict:
                             if b.get("id"):
                                 turn_agents.add(b["id"])
                         elif b.get("type") == "tool_result":
-                            open_agents.pop(b.get("tool_use_id") or "", None)
+                            tid = b.get("tool_use_id") or ""
+                            if launched and tid in open_agents:
+                                async_agents[launched] = tid
+                            else:
+                                open_agents.pop(tid, None)
 
             usage = msg.get("usage")
             if isinstance(usage, dict):
@@ -405,6 +442,64 @@ def _build_summary(path: str) -> dict:
         "current_agent_calls": sorted(turn_agents),
         "turn_started_at": _epoch(turn_started),
     }
+
+
+_TASK_NOTE_RE = re.compile(r"<task-notification>\s*<task-id>\s*([^<\s]+)\s*</task-id>")
+
+
+def _text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(b.get("text") or "" for b in content if isinstance(b, dict))
+    return ""
+
+
+def _is_task_notification(content) -> bool:
+    return _text_of(content).lstrip().startswith("<task-notification>")
+
+
+def _task_note_text(t: str) -> str:
+    """One readable block from a <task-notification>: who finished, what it cost."""
+    def tag(name):
+        m = re.search(rf"<{name}>(.*?)</{name}>", t, re.S)
+        return m.group(1).strip() if m else ""
+    head = tag("summary") or f"Task {tag('task-id')} {tag('status')}".strip()
+    if tag("status") and tag("status") != "completed":
+        head += f" ({tag('status')})"
+    stats = []
+    if tag("subagent_tokens").isdigit():
+        stats.append(f"{int(tag('subagent_tokens')):,} tokens")
+    if tag("tool_uses").isdigit():
+        stats.append(f"{tag('tool_uses')} tool calls")
+    if tag("duration_ms").isdigit():
+        m, s = divmod(round(int(tag("duration_ms")) / 1000), 60)
+        stats.append(f"{m}m {s}s" if m else f"{s}s")
+    lines = [head]
+    if stats:
+        lines.append(" · ".join(stats))
+    if tag("task-id"):
+        lines.append(f"task {tag('task-id')}")
+    if tag("output-file"):
+        lines.append(f"output: {tag('output-file')}")
+    return "\n".join(lines)
+
+
+def _finished_task_ids(evt: dict) -> list[str]:
+    """agentIds of background runs this event reports as finished."""
+    texts = [evt.get("content")]
+    att = evt.get("attachment")
+    if isinstance(att, dict):
+        texts.append(att.get("prompt"))
+    msg = evt.get("message")
+    if isinstance(msg, dict) and msg.get("role") == "user":
+        texts.append(msg.get("content"))
+    out = []
+    for t in texts:
+        t = _text_of(t)
+        if "<task-notification>" in t:
+            out += _TASK_NOTE_RE.findall(t)
+    return out
 
 
 def _is_prompt(content) -> bool:
@@ -553,6 +648,8 @@ def tail_activities(path: str, offset: int) -> tuple[list[dict], int]:
         try:
             evt = json.loads(raw)
         except json.JSONDecodeError:
+            continue
+        if isinstance(evt, dict) and evt.get("type") in NOT_TRANSCRIPT:
             continue
         for block in render_blocks(evt):
             if block.get("text", "").strip() or block.get("name"):

@@ -11,21 +11,25 @@ Endpoints:
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import datetime
+import html as html_mod
 import json
 import os
 import time
 import uuid
 
-from fastapi import FastAPI, HTTPException, Query
+import httpx
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (agents, agyparser, archives, attention, autonomy, budgets,
-               descriptions, grokparser, index, ledger, models, ollamausage,
-               opencodeparser, overrides, parser, pins, prices, projects,
-               registry, runner, slackbot, subagents, summaries, summarizer,
+from . import (agents, agyparser, archives, attention, autonomy, bqr, budgets,
+               descriptions, emails, events, grokparser, index, ledger, models, ollamausage,
+               m365, opencodeparser, overrides, parser, pins, prices, projects,
+               registry, resume, runner, slackbot, subagents, summaries, summarizer,
                tasks, tmuxio, workflows)
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -39,6 +43,56 @@ def _start_background():
     # kill switches). Slack is a no-op unless its tokens are set.
     autonomy.start_watcher()
     slackbot.start()
+    resume.start()     # "continue" after a transient API error (see resume.py)
+    events.start()     # SSE change feed; idle until a browser subscribes
+
+
+@app.get("/api/events")
+async def api_events(request: Request):
+    """Change feed: {"sid": id} whenever a session's transcript or live pane
+    changes, plus a {"ping": 1} every few seconds so the page knows it's alive.
+    The browser refetches on each event; no session data rides on the stream."""
+    sub = events.subscribe()
+
+    async def gen():
+        try:
+            yield "retry: 3000\n\n"
+            while not await request.is_disconnected():
+                try:
+                    ev = await asyncio.wait_for(sub[1].get(), events.PING_SECS)
+                except asyncio.TimeoutError:
+                    ev = {"ping": 1}
+                yield f"data: {json.dumps(ev)}\n\n"
+        finally:
+            events.unsubscribe(sub)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/auto-resume")
+def api_auto_resume():
+    return resume.status()
+
+
+_LOCAL_HOSTS = {"127.0.0.1", "localhost"}   # tests add "testserver" in conftest
+
+
+def _host_of(value: str) -> str:
+    return value.split("://", 1)[-1].split("/", 1)[0].rsplit(":", 1)[0].strip("[]").lower()
+
+
+@app.middleware("http")
+async def local_only(request, call_next):
+    """Refuse other websites. Binding to 127.0.0.1 keeps the LAN out, but any
+    page open in the browser can still POST here (CSRF) or reach it through a
+    rebound DNS name. A foreign Host or Origin header gives both away; local
+    tools (curl, MCP, Slack bridge) send no Origin."""
+    origin = request.headers.get("origin")
+    if (_host_of(request.headers.get("host", "")) not in _LOCAL_HOSTS
+            or (origin is not None and _host_of(origin) not in _LOCAL_HOSTS)):
+        return PlainTextResponse("Forbidden: Agent OS only answers local pages.", status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -559,6 +613,7 @@ def api_session(session_id: str):
             if session_id in titles:
                 detail["title"], detail["renamed"] = titles[session_id], True
             detail["description"] = descriptions.get(session_id)
+            detail["bqr"] = bqr.get(session_id)
             detail["archived"] = archives.is_archived(session_id)
             detail["attention"] = attention.is_marked(session_id)
             detail["autonomy"] = autonomy.get(session_id)
@@ -584,6 +639,7 @@ def api_session(session_id: str):
             if session_id in titles:
                 detail["title"], detail["renamed"] = titles[session_id], True
             detail["description"] = descriptions.get(session_id)
+            detail["bqr"] = bqr.get(session_id)
             detail["archived"] = archives.is_archived(session_id)
             detail["attention"] = attention.is_marked(session_id)
             detail["autonomy"] = autonomy.get(session_id)
@@ -612,6 +668,7 @@ def api_session(session_id: str):
         if session_id in titles:
             detail["title"], detail["renamed"] = titles[session_id], True
         detail["description"] = descriptions.get(session_id)
+        detail["bqr"] = bqr.get(session_id)
         detail["archived"] = archives.is_archived(session_id)
         detail["attention"] = attention.is_marked(session_id)
         detail["autonomy"] = autonomy.get(session_id)
@@ -620,6 +677,7 @@ def api_session(session_id: str):
     _decorate(detail, registry.web_mtimes(), runner.running_ids())
     detail["autonomy"] = autonomy.get(session_id)
     detail["projects"] = projects.projects_for(session_id)
+    detail["bqr"] = bqr.get(session_id)
     # Cap the activity payload to the most recent slice — a long transcript can
     # ship megabytes of history the UI never shows (the history-limit selector
     # tops out at 100; new events stream in via /tail). Keeps page load fast.
@@ -660,6 +718,7 @@ def api_status(session_id: str):
             if t:
                 s["title"], s["renamed"] = t, True
             s["description"] = descriptions.get(session_id)
+            s["bqr"] = bqr.get(session_id)
             return s
         if opencodeparser.has_session(session_id):
             s = opencodeparser.get_summary(session_id)
@@ -679,6 +738,7 @@ def api_status(session_id: str):
             if t:
                 s["title"], s["renamed"] = t, True
             s["description"] = descriptions.get(session_id)
+            s["bqr"] = bqr.get(session_id)
             return s
         s = agyparser._summarize(os.path.join(agyparser.CONV_DIR, f"{session_id}.db")) \
             if agyparser.has_conversation(session_id) else None
@@ -698,8 +758,10 @@ def api_status(session_id: str):
         if t:
             s["title"], s["renamed"] = t, True
         s["description"] = descriptions.get(session_id)
+        s["bqr"] = bqr.get(session_id)
         return s
     _decorate(s, registry.web_mtimes(), runner.running_ids())
+    s["bqr"] = bqr.get(session_id)
     # The detail page merges this over the loaded detail on every poll, so the
     # sub-agent panel tracks a run as it happens. Affordable for one session;
     # the board deliberately gets the count only.
@@ -923,8 +985,18 @@ class ProjectBody(BaseModel):
 
 @app.get("/api/projects")
 def api_projects():
-    """All projects with member counts (for the Projects page + tag picker)."""
-    return {"projects": projects.list_projects()}
+    """All projects with member counts (for the Projects page + tag picker).
+
+    `running_count` is members with a live tmux REPL or a web run in flight.
+    Projects with any running come first; the sort is stable, so ties keep
+    newest-first.
+    """
+    live = tmuxio.tmux_sessions() | runner.running_ids()
+    out = projects.list_projects()
+    for p in out:
+        p["running_count"] = sum(sid in live for sid in projects.sessions_for(p["id"]))
+    out.sort(key=lambda p: -p["running_count"])
+    return {"projects": out}
 
 
 @app.post("/api/projects")
@@ -1001,6 +1073,259 @@ def api_add_task(session_id: str, body: TaskBody):
     if not body.text.strip():
         raise HTTPException(status_code=400, detail="text is required")
     return tasks.add_task(session_id, body.text, asked=body.asked)
+
+
+# --- Mailbox (M365, read-only) ----------------------------------------------
+# Graph failures map to: 401 not signed in / not configured, 502 Graph or model.
+
+def _mail_call_errors(e: Exception):
+    if isinstance(e, m365.NotSignedIn):
+        raise HTTPException(status_code=401, detail=str(e))
+    if isinstance(e, m365.ItemGone):
+        raise HTTPException(status_code=410, detail="This mail is no longer in Outlook "
+                            "(moved or deleted). Mark it read to remove it here.")
+    if isinstance(e, (m365.GraphError, RuntimeError, httpx.HTTPError)):
+        raise HTTPException(status_code=502, detail=str(e) or "Graph unavailable")
+    raise e
+
+
+@app.get("/api/m365/status")
+def api_m365_status():
+    return m365.status()
+
+
+@app.post("/api/m365/login")
+async def api_m365_login():
+    try:
+        return await m365.start_login()
+    except Exception as e:  # noqa: BLE001 — mapped to HTTP below
+        _mail_call_errors(e)
+
+
+class DeviceCodeBody(BaseModel):
+    device_code: str
+
+
+@app.post("/api/m365/login/poll")
+async def api_m365_login_poll(body: DeviceCodeBody):
+    try:
+        return {"status": await m365.poll_login(body.device_code)}
+    except Exception as e:  # noqa: BLE001
+        _mail_call_errors(e)
+
+
+@app.post("/api/m365/logout")
+def api_m365_logout():
+    m365.sign_out()
+    return m365.status()
+
+
+@app.get("/api/sessions/{session_id}/mail")
+def api_mail_list(session_id: str):
+    return emails.mailbox(session_id)
+
+
+class PullBody(BaseModel):
+    title: str = ""
+    rescan: bool = False      # ignore last_pull once and look back 14 days
+
+
+class KeywordsBody(BaseModel):
+    keywords: list[str] = []
+
+
+@app.put("/api/sessions/{session_id}/mail/keywords")
+def api_mail_keywords(session_id: str, body: KeywordsBody):
+    return {"keywords": emails.set_keywords(session_id, body.keywords)}
+
+
+@app.post("/api/sessions/{session_id}/mail/pull")
+async def api_mail_pull(session_id: str, body: PullBody):
+    """Starts a background pull and returns its job at once; poll GET .../mail.
+    Only subjects reach the model. See emails.pull."""
+    try:
+        return emails.start_pull(session_id, body.title, body.rescan)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+class FlagsBody(BaseModel):
+    read: bool | None = None
+    important: bool | None = None
+
+
+@app.post("/api/sessions/{session_id}/mail/{key}/flags")
+async def api_mail_flags(session_id: str, key: str, body: FlagsBody):
+    """Read -> Outlook isRead, Important -> Outlook follow-up flag. Outlook goes
+    first; the local flag follows only if Outlook took it, so they never disagree."""
+    cur = _mail_or_404(session_id, key)
+    try:
+        if body.read is not None:
+            await m365.set_read(cur["id"], body.read)
+        if body.important is not None:
+            await m365.set_flagged(cur["id"], body.important)
+    except m365.ItemGone:
+        if not body.read:
+            raise HTTPException(status_code=410, detail="This mail is no longer in Outlook "
+                                "(moved or deleted). Mark it read to remove it here.")
+        emails.forget(session_id, key)   # gone from Outlook: read means drop it
+        return {"email": None, "gone": True, "counts": emails.mailbox(session_id)["counts"]}
+    except Exception as ex:  # noqa: BLE001
+        _mail_call_errors(ex)
+    e = emails.set_flags(session_id, key, body.read, body.important)
+    if not e:
+        raise HTTPException(status_code=404, detail="email not in this session's mailbox")
+    return {"email": e, "counts": emails.mailbox(session_id)["counts"]}
+
+
+@app.post("/api/sessions/{session_id}/mail/read-all")
+async def api_mail_read_all(session_id: str):
+    """Mark every unread email in this Mailbox read, Outlook first. Ones Outlook
+    refuses stay unread here and are counted in `failed`."""
+    unread = [e for e in emails.mailbox(session_id)["emails"] if not e.get("read")]
+    gate = asyncio.Semaphore(3)   # Graph allows 4 concurrent per mailbox
+
+    async def one(e):
+        async with gate:
+            try:
+                await m365.set_read(e["id"], True)
+                return e["key"], None
+            except m365.ItemGone:
+                emails.forget(session_id, e["key"])   # gone from Outlook: drop it
+                return e["key"], "gone"
+            except Exception as ex:  # noqa: BLE001
+                return e["key"], str(ex) or type(ex).__name__
+
+    results = await asyncio.gather(*map(one, unread))
+    for key, err in results:
+        if err is None:
+            emails.set_flags(session_id, key, read=True)
+    errors = [err for _, err in results if err and err != "gone"]
+    return {"marked": len(results) - len(errors), "failed": len(errors),
+            "error": errors[0] if errors else None,
+            "counts": emails.mailbox(session_id)["counts"]}
+
+
+@app.post("/api/sessions/{session_id}/mail/{key}/discuss")
+async def api_mail_discuss(session_id: str, key: str):
+    """Export .eml + attachments into the workspace's _email/ folder; returns the
+    prompt the UI drops into the composer. Nothing goes to the model until sent.
+    Then marks it Discussed (local only). Read/unread is left alone: the user
+    marks it read when done, and that hides it."""
+    e = _mail_or_404(session_id, key)
+    cwd = parser.session_cwd(session_id)
+    if not cwd or not os.path.isdir(cwd):
+        raise HTTPException(status_code=400, detail="session has no workspace folder")
+    try:
+        out = await emails.discuss(e, cwd)
+    except Exception as ex:  # noqa: BLE001
+        _mail_call_errors(ex)
+    out["email"] = emails.set_flags(session_id, key, discussed=True)   # read/unread left as is
+    out["counts"] = emails.mailbox(session_id)["counts"]
+    return out
+
+
+def _mail_or_404(session_id: str, key: str) -> dict:
+    e = emails.get(session_id, key)
+    if e is None:
+        raise HTTPException(status_code=404, detail="email not in this session's mailbox")
+    return e
+
+
+@app.get("/api/sessions/{session_id}/mail/{key}")
+async def api_mail_open(session_id: str, key: str):
+    """The body as Graph returns it (HTML). No model involved."""
+    e = _mail_or_404(session_id, key)
+    try:
+        m = await m365.get_message(e["id"])
+        atts = await m365.list_attachments(e["id"]) if e["has_attachments"] else []
+    except Exception as ex:  # noqa: BLE001
+        _mail_call_errors(ex)
+    rcpt = lambda xs: [(x.get("emailAddress") or {}).get("address", "") for x in xs or []]  # noqa: E731
+    return {**e, "to": rcpt(m.get("toRecipients")), "cc": rcpt(m.get("ccRecipients")),
+            "body": (m.get("body") or {}).get("content", ""),
+            "body_type": (m.get("body") or {}).get("contentType", "text"),
+            "attachments": [{"name": a.get("name"), "size": a.get("size")}
+                            for a in atts if not a.get("isInline")]}
+
+
+@app.post("/api/sessions/{session_id}/mail/{key}/summarize")
+async def api_mail_summarize(session_id: str, key: str):
+    """Sends the body as plain text to the model. Attachments are never fetched here."""
+    e = _mail_or_404(session_id, key)
+    try:
+        m = await m365.get_message(e["id"], as_text=True)
+    except Exception as ex:  # noqa: BLE001
+        _mail_call_errors(ex)
+    text = f"Subject: {e['subject']}\nFrom: {e['from_name']} <{e['from_addr']}>\n\n" \
+           + (m.get("body") or {}).get("content", "")
+    out = await summarizer.summarize_email(text)
+    if not out:
+        raise HTTPException(status_code=502, detail="summary failed — try again")
+    return emails.set_summary(session_id, key, out)
+
+
+# Personal, so it lives in a gitignored file (HTML, appended to every draft).
+_SIGNATURE_PATH = os.path.join(os.path.dirname(__file__), ".signature.html")
+try:
+    with open(_SIGNATURE_PATH, encoding="utf-8") as _f:
+        DRAFT_SIGNATURE = _f.read().strip()
+except FileNotFoundError:
+    DRAFT_SIGNATURE = ""
+
+
+class DraftBody(BaseModel):
+    instruction: str
+    reply_all: bool = True
+
+
+@app.post("/api/sessions/{session_id}/mail/{key}/draft")
+async def api_mail_draft(session_id: str, key: str, body: DraftBody):
+    """Build the chat prompt that asks the SESSION to write the reply. The body
+    text (no attachments) is saved to a file the session reads; the session then
+    saves its reply through /draft-save. Nothing goes to a model until sent."""
+    if not body.instruction.strip():
+        raise HTTPException(status_code=400, detail="write an instruction first")
+    e = _mail_or_404(session_id, key)
+    try:
+        m = await m365.get_message(e["id"], as_text=True)
+    except Exception as ex:  # noqa: BLE001
+        _mail_call_errors(ex)
+    save = (f"http://127.0.0.1:{os.environ.get('PORT', '8765')}/api/sessions/{session_id}"
+            f"/mail/{key}/draft-save?reply_all={'true' if body.reply_all else 'false'}")
+    return {"prompt": emails.draft_prompt(e, (m.get("body") or {}).get("content", ""),
+                                          body.instruction.strip(), body.reply_all, save)}
+
+
+@app.post("/api/sessions/{session_id}/mail/{key}/draft-save")
+async def api_mail_draft_save(session_id: str, key: str, request: Request,
+                              reply_all: bool = True):
+    """Save the session's reply (plain text body) UNSENT in Outlook Drafts, with
+    the signature, on top of the quoted thread."""
+    e = _mail_or_404(session_id, key)
+    reply = (await request.body()).decode("utf-8", "replace").strip()
+    if not reply:
+        raise HTTPException(status_code=400, detail="empty reply")
+    html = ('<div style="font-family:Aptos,Calibri,Arial,sans-serif;font-size:12pt">'
+            + html_mod.escape(reply).replace("\n", "<br>") + "</div>" + DRAFT_SIGNATURE)
+    try:
+        d = await m365.create_reply_draft(e["id"], html, reply_all)
+    except Exception as ex:  # noqa: BLE001
+        _mail_call_errors(ex)
+    emails.set_flags(session_id, key, drafted=True)
+    return {"saved": "Outlook Drafts (not sent)", "web_link": d.get("web_link")}
+
+
+@app.post("/api/sessions/{session_id}/mail/{key}/task")
+async def api_mail_task(session_id: str, key: str):
+    """Save attachments under ~/App/emails_attachment/ and queue a task citing them."""
+    e = _mail_or_404(session_id, key)
+    try:
+        paths = await emails.save_attachments(e)
+    except Exception as ex:  # noqa: BLE001
+        _mail_call_errors(ex)
+    return {"task": tasks.add_task(session_id, emails.task_text(e, paths)),
+            "attachments": paths}
 
 
 def _last_assistant_text(session_id: str) -> str | None:
@@ -1132,10 +1457,39 @@ async def api_add_pin(session_id: str, body: PinBody):
 
     Re-pinning is still a no-op: an existing pin that already has a live task
     comes back untouched rather than stacking a second one.
+
+    A session linked to a BQR also writes the pinned text onto that bid as a
+    note (bqr.add_note). The bid record is where work on a tender is supposed
+    to end up, and a pin is the moment you said this part matters — so the
+    copy happens here rather than being a second thing to remember. Only a
+    pin that is new writes a note, or every stray re-click would stack another
+    paragraph on the opportunity. The tracker is best-effort for the same
+    reason as bqr.link: a note that did not land is reported in
+    `bqr_note_error`, never a failed pin.
+
+    That note opens with a one-sentence headline, written by the same model
+    that writes the task, because the tracker collapses a note to its first
+    sentence — without one, every pinned note on a bid looks identical in the
+    list. The headline is best-effort too; the note goes without it rather than
+    waiting on a model that is not answering.
     """
     if not body.text.strip():
         raise HTTPException(status_code=400, detail="text is required")
+    fresh = not any((p.get("text") or "").strip() == body.text.strip()
+                    for p in pins.list_pins(session_id))
     rec = pins.add_pin(session_id, body.text, kind=body.kind, ts=body.ts)
+
+    if fresh and bqr.get(session_id):
+        rec = dict(rec)
+        headline = await summarizer.as_note_headline(rec["text"], rec["kind"])
+        try:
+            out = bqr.add_note(session_id, rec["text"], rec["kind"],
+                               rec.get("ts"), headline)
+            rec["bqr_note"] = {"ref": out["ref"]}
+            rec["bqr_note_error"] = None
+        except (bqr.PresalesUnavailable, bqr.UnknownBqr, ValueError) as e:
+            rec["bqr_note"] = None
+            rec["bqr_note_error"] = str(e)
 
     tid = rec.get("task_id")
     if tid and any(t.get("id") == tid
@@ -1145,7 +1499,11 @@ async def api_add_pin(session_id: str, body: PinBody):
 
     text = await summarizer.as_pin_task(rec["text"], rec["kind"]) or rec["text"]
     task = tasks.add_task(session_id, text, pin_id=rec["id"])
-    return pins.set_task(session_id, rec["id"], task["id"]) or rec
+    saved = pins.set_task(session_id, rec["id"], task["id"])
+    # set_task re-reads the stored pin, which knows nothing about the note we
+    # just wrote — carry that part of the answer across.
+    return {**saved, **{k: v for k, v in rec.items()
+                        if k.startswith("bqr_note")}} if saved else rec
 
 
 # Declared before /pins/{pid} — routes match in order, so the other way round
@@ -1200,6 +1558,109 @@ def api_set_description(session_id: str, body: DescriptionBody):
 def api_clear_description(session_id: str):
     descriptions.clear(session_id)
     return {"session_id": session_id, "description": None}
+
+
+# --- BQR link (Presales.AI) ------------------------------------------------
+# Which bid this session is working. The stored link rides along in every
+# detail/status payload (a local file read); everything that needs the bid
+# itself goes through these, because that body lives in the tracker and is
+# not worth caching here.
+
+class BqrBody(BaseModel):
+    ref: str = ""
+
+
+class BqrUpdateBody(BaseModel):
+    fields: dict = {}
+
+
+@app.get("/api/bqr/refs")
+def api_bqr_refs():
+    """Every BQR ref the tracker knows — the modal's autocomplete."""
+    try:
+        return {"refs": bqr.refs(), "base_url": bqr.BASE_URL}
+    except bqr.PresalesUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@app.get("/api/sessions/{session_id}/bqr")
+def api_get_bqr(session_id: str):
+    """The linked bid in full. A tracker that is down reports itself in
+    `error` rather than failing the call — the link is still real."""
+    return bqr.detail(session_id)
+
+
+@app.put("/api/sessions/{session_id}/bqr")
+def api_set_bqr(session_id: str, body: BqrBody):
+    """Bind this session to a BQR ref (both ways — see bqr.link)."""
+    if not _session_exists(session_id):
+        raise HTTPException(status_code=404, detail="session not found")
+    try:
+        rec = bqr.link(session_id, body.ref)
+    except bqr.UnknownBqr as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except bqr.PresalesUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return {**bqr.detail(session_id), "remote_error": rec.get("remote_error")}
+
+
+@app.delete("/api/sessions/{session_id}/bqr")
+def api_clear_bqr(session_id: str):
+    rec = bqr.unlink(session_id)
+    return {"session_id": session_id, "linked": False,
+            "was": rec.get("ref") if rec else None}
+
+
+@app.post("/api/sessions/{session_id}/bqr/session")
+def api_resync_bqr(session_id: str):
+    """Re-point the linked bid's sessionId at this session.
+
+    The link is set once, but a session id is not forever — a relaunch outside
+    the dashboard, or a tracker that was down when the link was made, leaves
+    Presales.AI holding an id that no longer answers. This writes the current
+    one back; nothing else on the bid is touched.
+    """
+    try:
+        out = bqr.resync(session_id)
+    except bqr.UnknownBqr as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except bqr.PresalesUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return {**bqr.detail(session_id),
+            "changed": out["changed"], "was": out["was"]}
+
+
+class BqrPromptBody(BaseModel):
+    prompt: str = ""
+    fields: dict = {}
+
+
+@app.post("/api/sessions/{session_id}/bqr/apply")
+async def api_apply_bqr(session_id: str, body: BqrPromptBody):
+    """Change the linked bid from a written instruction. Additive only — see
+    bqr.apply_prompt; anything that would clear a value comes back refused."""
+    try:
+        return await bqr.apply_prompt(session_id, body.prompt, body.fields)
+    except bqr.UnknownBqr as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except bqr.PresalesUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@app.patch("/api/sessions/{session_id}/bqr")
+def api_update_bqr(session_id: str, body: BqrUpdateBody):
+    """Change the linked bid — remarks, dates, revenue, tender. Not status:
+    that is Presales.AI's own board, and bqr.EDITABLE leaves it out."""
+    try:
+        return bqr.update(session_id, body.fields)
+    except bqr.UnknownBqr as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except bqr.PresalesUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
 
 class SendBody(BaseModel):
@@ -1609,7 +2070,7 @@ def api_reset(session_id: str):
     # the exact loss this endpoint exists to prevent.
     if new_id and new_id != session_id:
         for store in (overrides, descriptions, tasks, pins, projects, autonomy,
-                      attention, workflows, budgets):
+                      attention, workflows, budgets, bqr, emails):
             store.rekey(session_id, new_id)
     if not result.get("ok"):
         # Retiring the old id is deliberately *not* done here. A failed rename
@@ -1742,26 +2203,48 @@ def api_autonomy_pause(body: PauseBody):
 # ---------------------------------------------------------------------------
 @app.get("/api/cost")
 def api_cost(group: str = Query("project"), days: int = Query(30),
-             archived: str | None = Query(None)):
+             archived: str | None = Query(None),
+             start: str | None = Query(None), end: str | None = Query(None),
+             project: str | None = Query(None), model: str | None = Query(None)):
     """Fleet spend, grouped.
 
     `group` is project, model, day or all. Every group carries `priced`:
     False means some of its sessions run on a subscription or locally, so the
     dollar figure is only the metered part — the token count is the whole of
     it.
+
+    `start` / `end` (YYYY-MM-DD, inclusive, UTC) cut every figure to spend
+    inside that range; `project` / `model` keep only matching sessions.
+    `filters` lists every project and model, so the page can offer them.
     """
     group = (group or "project").lower()
     if group not in ("project", "model", "day", "all"):
         raise HTTPException(status_code=400,
                             detail="group must be project, model, day or all")
+    for d in (start, end):
+        try:
+            if d:
+                datetime.date.fromisoformat(d)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="dates must be YYYY-MM-DD")
+    if start and end and start > end:
+        raise HTTPException(status_code=400, detail="start is after end")
     arch_ids = archives.archived_ids()
     mode = "all" if (archived or "").lower() in ("1", "true", "include", "yes") \
         else "exclude"
     sessions = parser.list_sessions(limit=None, archived_ids=arch_ids,
                                     archived_mode=mode)["sessions"]
-    out = ledger.rollup(sessions)
+    filters = {
+        "projects": sorted({s.get("project") or s.get("cwd") or "(unknown)" for s in sessions}),
+        "models": sorted({s.get("model") or "(unknown)" for s in sessions}),
+    }
+    if project:
+        sessions = [s for s in sessions if (s.get("project") or s.get("cwd") or "(unknown)") == project]
+    if model:
+        sessions = [s for s in sessions if (s.get("model") or "(unknown)") == model]
+    out = ledger.rollup(ledger.window(sessions, start, end) if start or end else sessions)
     if group in ("day", "all"):
-        out["by_day"] = ledger.by_day(sessions, days=max(0, days))
+        out["by_day"] = ledger.by_day(sessions, days=max(0, days), start=start, end=end)
     if group == "project":
         out.pop("by_model", None)
     elif group == "model":
@@ -1770,6 +2253,7 @@ def api_cost(group: str = Query("project"), days: int = Query(30),
         out.pop("by_project", None)
         out.pop("by_model", None)
     out["days"] = days
+    out["filters"] = filters
     out["budgets"] = budgets.state()
     return out
 

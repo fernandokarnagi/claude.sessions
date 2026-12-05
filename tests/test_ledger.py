@@ -221,6 +221,20 @@ def test_by_day_sums_the_fleet_and_skips_cold_sessions(tmp_path, monkeypatch):
     assert rows[0]["usd"] == pytest.approx(5.0)
 
 
+def test_window_keeps_only_the_days_inside_the_range(tmp_path, monkeypatch):
+    path = write_transcript(tmp_path, monkeypatch, "s8", [
+        usage_event("2026-09-11T01:00:00.000Z", "claude-opus-5", 1_000_000, 0),
+        usage_event("2026-09-12T01:00:00.000Z", "claude-opus-5", 2_000_000, 0),
+    ])
+    s = summary("s8", mtime=os.path.getmtime(path), created_at="2026-09-11T00:00:00.000Z")
+    [w] = ledger.window([s], "2026-09-12", "2026-09-12")
+    assert w["window_cost"]["usd"] == pytest.approx(10.0)
+    assert ledger.rollup([w])["totals"]["usd"] == pytest.approx(10.0)
+    assert ledger.window([s], "2026-09-13", None) == []
+    assert [r["date"] for r in ledger.by_day([s], start="2026-09-12", end="2026-09-12")] \
+        == ["2026-09-12"]
+
+
 def test_by_day_attributes_a_session_with_no_transcript_to_its_last_activity(tmp_path, monkeypatch):
     monkeypatch.setattr(parser, "PROJECTS_DIR", str(tmp_path))
     s = summary("agy-1", mtime=parser._epoch("2026-09-12T12:00:00.000Z"))

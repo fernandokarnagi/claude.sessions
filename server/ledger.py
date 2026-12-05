@@ -107,7 +107,7 @@ def rollup(sessions: list) -> dict:
     unpriced = 0
 
     for s in sessions or []:
-        c = for_session(s)
+        c = s.get("window_cost") or for_session(s)
         toks = _tokens(s.get("tokens"))
         usd = float(c.get("usd") or 0.0)
         priced = bool(c.get("priced"))
@@ -227,17 +227,84 @@ def daily(path: str) -> list:
     return [dict(r) for r in out]
 
 
-def by_day(sessions: list, days: int = 30) -> list:
-    """Fleet spend per calendar date over the last `days` days.
+def _day_rows(s: dict) -> list:
+    """One session's spend per calendar date.
+
+    Sessions whose transcript is gone (agy, grok, opencode) are attributed
+    whole to the date of their last activity — coarse, but it is the only date
+    they carry.
+    """
+    path = path_for(s.get("session_id") or "")
+    if path:
+        return daily(path)
+    mtime = s.get("mtime") or parser._epoch(s.get("updated_at")) or 0.0
+    date = _date_of(s.get("updated_at")) or _date_of(
+        datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat())
+    if not date:
+        return []
+    c = for_session(s)
+    return [{"date": date, "usd": float(c.get("usd") or 0.0),
+             "tokens": _tokens(s.get("tokens")), "priced": bool(c.get("priced"))}]
+
+
+def _bounds(start: str | None, end: str | None) -> tuple:
+    """Epoch edges of an inclusive YYYY-MM-DD range (UTC), None when open."""
+    lo = parser._epoch(start + "T00:00:00+00:00") if start else None
+    hi = parser._epoch(end + "T23:59:59+00:00") if end else None
+    return lo, hi
+
+
+def _in_range(date: str, start: str | None, end: str | None) -> bool:
+    return (not start or date >= start) and (not end or date <= end)
+
+
+def window(sessions: list, start: str | None = None, end: str | None = None) -> list:
+    """Sessions cut down to what they spent between start and end, inclusive.
+
+    A session that ran across the edge of the range counts only its days
+    inside it. Each copy carries `window_cost`, which rollup() uses in place of
+    the whole-session price, and its open hours are clipped to the range so the
+    burn rate stays per hour inside it. Sessions with nothing in range drop out.
+    """
+    lo, hi = _bounds(start, end)
+    out = []
+    for s in sessions or []:
+        mtime = s.get("mtime") or parser._epoch(s.get("updated_at")) or 0.0
+        born = parser._epoch(s.get("created_at"))
+        if (lo and mtime and mtime < lo) or (hi and born and born > hi):
+            continue
+        rows = [r for r in _day_rows(s) if _in_range(r["date"], start, end)]
+        if not rows:
+            continue
+        toks, usd, priced = dict(ZERO), 0.0, True
+        for r in rows:
+            _add(toks, r["tokens"])
+            usd += r["usd"]
+            priced = priced and r["priced"]
+        c = dict(for_session(s), usd=usd, priced=priced)
+        w = dict(s, tokens=toks, window_cost=c)
+        if lo and born and born < lo:
+            w["created_at"] = datetime.fromtimestamp(lo, tz=timezone.utc).isoformat()
+        if hi and mtime > hi:
+            w["mtime"] = hi
+        out.append(w)
+    return out
+
+
+def by_day(sessions: list, days: int = 30, start: str | None = None,
+           end: str | None = None) -> list:
+    """Fleet spend per calendar date over the last `days` days, or between
+    `start` and `end` (YYYY-MM-DD, inclusive) when either is given.
 
     Only sessions written inside the window are opened; a session that has not
-    moved in months cannot have spent anything inside it. Sessions whose
-    transcript is gone (agy, grok, opencode) are attributed whole to the date
-    of their last activity — coarse, but it is the only date they carry.
+    moved in months cannot have spent anything inside it.
     """
-    cutoff = None
-    if days and days > 0:
-        cutoff = (datetime.now(tz=timezone.utc).timestamp() - days * 86400)
+    if start or end:
+        cutoff = _bounds(start, end)[0]
+    else:
+        cutoff = None
+        if days and days > 0:
+            cutoff = (datetime.now(tz=timezone.utc).timestamp() - days * 86400)
     out: dict[str, dict] = {}
 
     def row(date: str) -> dict:
@@ -249,20 +316,10 @@ def by_day(sessions: list, days: int = 30) -> list:
         mtime = s.get("mtime") or parser._epoch(s.get("updated_at")) or 0.0
         if cutoff and mtime < cutoff:
             continue
-        path = path_for(s.get("session_id") or "")
-        if path:
-            rows = daily(path)
-        else:
-            c = for_session(s)
-            date = _date_of(s.get("updated_at")) or _date_of(
-                datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat())
-            if not date:
-                continue
-            rows = [{"date": date, "usd": float(c.get("usd") or 0.0),
-                     "tokens": _tokens(s.get("tokens")),
-                     "priced": bool(c.get("priced"))}]
-        for r in rows:
+        for r in _day_rows(s):
             if cutoff and parser._epoch(r["date"] + "T23:59:59+00:00") < cutoff:
+                continue
+            if not _in_range(r["date"], start, end):
                 continue
             d = row(r["date"])
             d["usd"] += r["usd"]

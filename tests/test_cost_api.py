@@ -51,7 +51,7 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(parser, "_summary_for_id",
                         lambda sid: next((s for s in sessions
                                           if s["session_id"] == sid), None))
-    monkeypatch.setattr(ledger, "by_day", lambda sessions, days=30: [
+    monkeypatch.setattr(ledger, "by_day", lambda sessions, days=30, **k: [
         {"date": "2026-09-12", "usd": 35.0,
          "tokens": dict(ledger.ZERO), "priced": False}])
     return sessions
@@ -109,6 +109,28 @@ def test_cost_burn_is_dollars_per_session_hour(client):
     # Three sessions, two hours of wall clock each: $35 over 6 hours.
     d = client.get("/api/cost?group=project").json()
     assert d["burn"] == pytest.approx(35.0 / 6.0)
+
+
+def test_cost_filters_by_project_and_model(client):
+    d = client.get("/api/cost?project=/proj/one&model=claude-sonnet-5").json()
+    assert d["totals"]["sessions"] == 1
+    assert d["totals"]["usd"] == pytest.approx(10.0)
+    assert d["filters"]["projects"] == ["/proj/one", "/proj/two"]
+
+
+def test_cost_date_range_counts_only_spend_inside_it(client, monkeypatch):
+    # bbb spent $10 on 09-12 and nothing the day after; a range on 09-13 drops it.
+    monkeypatch.setattr(ledger, "_day_rows", lambda s: [
+        {"date": "2026-09-12", "usd": 10.0, "tokens": dict(ledger.ZERO, output=1, total=1),
+         "priced": True}] if s["session_id"] == "bbb" else [])
+    assert client.get("/api/cost?start=2026-09-12&end=2026-09-12").json()["totals"]["usd"] \
+        == pytest.approx(10.0)
+    assert client.get("/api/cost?start=2026-09-13").json()["totals"]["sessions"] == 0
+
+
+def test_cost_rejects_a_bad_range(client):
+    assert client.get("/api/cost?start=yesterday").status_code == 400
+    assert client.get("/api/cost?start=2026-09-13&end=2026-09-12").status_code == 400
 
 
 def test_cost_rejects_an_unknown_grouping(client):

@@ -80,6 +80,60 @@ def test_resolved_calls_leave_nothing_running(session):
     assert parser.get_summary("sess1")["subagents_running"] == 0
 
 
+def _async_launch(tid, agent_id):
+    """The instant tool_result a background Agent call gets back."""
+    return {"type": "user", "timestamp": "2026-08-25T10:00:30.000Z",
+            "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": agent_id},
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid,
+                 "content": [{"type": "text", "text": "Async agent launched successfully."}]}]}}
+
+
+def _task_note(agent_id, tid="call_other"):
+    return (f"<task-notification>\n<task-id>{agent_id}</task-id>\n"
+            f"<tool-use-id>{tid}</tool-use-id>\n<status>completed</status>\n</task-notification>")
+
+
+def test_a_background_run_stays_running_after_its_launch_result(session):
+    path, _ = session
+    _write(path, _main_events(agent_calls=["call_a"]) + [_async_launch("call_a", "a1")])
+    s = parser.get_summary("sess1")
+    assert s["subagents_running"] == 1
+    assert _apply_delegating({"status": "WAITING", "subagents_running": 1})["status"] \
+        == parser.DELEGATING
+
+
+@pytest.mark.parametrize("done", [
+    {"type": "queue-operation", "operation": "enqueue", "content": _task_note("a1")},
+    {"type": "attachment", "attachment": {"type": "queued_command", "prompt": _task_note("a1")}},
+    {"type": "user", "origin": {"kind": "task-notification"},
+     "message": {"role": "user", "content": _task_note("a1")}},
+])
+def test_a_task_notification_ends_the_background_run(session, done):
+    path, _ = session
+    _write(path, _main_events(agent_calls=["call_a", "call_b"])
+           + [_async_launch("call_a", "a1"), _async_launch("call_b", "b1"), done])
+    assert list(parser.get_summary("sess1")["open_agent_calls"]) == ["call_b"]
+
+
+def test_a_task_notification_does_not_start_a_new_task(session):
+    path, _ = session
+    _write(path, _main_events(agent_calls=["call_a"]) + [
+        _async_launch("call_a", "a1"),
+        {"type": "user", "origin": {"kind": "task-notification"},
+         "message": {"role": "user", "content": _task_note("a1")}}])
+    assert parser.get_summary("sess1")["current_agent_calls"] == ["call_a"]
+
+
+def test_the_history_shows_a_task_notification_as_a_finished_agent():
+    note = ("<task-notification>\n<task-id>a4e7</task-id>\n<status>completed</status>\n"
+            "<summary>Agent \"Notes\" finished</summary>\n<usage><subagent_tokens>81244</subagent_tokens>"
+            "<tool_uses>20</tool_uses>\n<duration_ms>313928</duration_ms></usage>\n</task-notification>")
+    [b] = parser.render_blocks({"timestamp": "t", "message": {"role": "user", "content": note}})
+    assert b["kind"] == "agent"
+    assert b["text"] == 'Agent "Notes" finished\n81,244 tokens · 20 tool calls · 5m 14s\ntask a4e7'
+
+
 def test_a_session_that_never_delegated_costs_nothing(session):
     path, _ = session
     _write(path, _main_events())
@@ -372,3 +426,16 @@ def test_api_404s_for_an_unknown_session(session):
 
     c = TestClient(app)
     assert c.get("/api/sessions/nosuch/subagents/r1").status_code == 404
+
+
+def test_api_request_blobs_are_not_read_as_transcript(tmp_path):
+    # Claude Code's copy of the API request repeats the prompt with no timestamp.
+    f = tmp_path / "t.jsonl"
+    f.write_text("\n".join(json.dumps(e) for e in [
+        {"type": "api-request-blob", "message": {"role": "user", "content": "hi"}},
+        {"type": "user", "timestamp": "2026-10-24T04:00:55Z",
+         "message": {"role": "user", "content": "hi"}},
+    ]) + "\n")
+    assert [e["type"] for e in parser._iter_events(str(f))] == ["user"]
+    acts, _ = parser.tail_activities(str(f), 0)
+    assert [(a["kind"], a["ts"]) for a in acts] == [("user", "2026-10-24T04:00:55Z")]

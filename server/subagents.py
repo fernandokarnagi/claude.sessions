@@ -88,6 +88,8 @@ def _first_prompt(path: str) -> str | None:
                     evt = json.loads(line)
                 except ValueError:
                     continue
+                if evt.get("type") in parser.NOT_TRANSCRIPT:
+                    continue
                 msg = evt.get("message")
                 if not isinstance(msg, dict) or msg.get("role") != "user":
                     continue

@@ -57,8 +57,14 @@ pytest), and starts uvicorn. Open the URL in your browser. Stop with **Ctrl+C**.
 - **Origin badge** — **CLI** (or VSCODE) vs **WEB**; a pulsing dot shows a session that's
   currently live. WEB means the dashboard drove it last; it flips back to CLI the moment the
   CLI writes to that session again.
-- **Adaptive polling** — refreshes every ~1 s while any session is active, ~5 s when idle;
-  pauses while the tab is hidden (unless notifications are on).
+- **Server push** — `/api/events` (SSE) says "session X changed" the moment its transcript
+  or live pane changes; the page refetches. Polling stays as a 5 s fallback, and drops back
+  to ~1 s while any session is active only if the stream is down. Paused while the tab is
+  hidden (unless notifications are on).
+- **Auto-resume** — a live Claude session whose turn died on a transient API error
+  ("Connection lost mid-response", stream timeout, computer slept) gets "continue" typed in
+  after 15 s / 60 s / 180 s, at most 3 tries. Login, usage-limit and 403 errors are never
+  retried. Off with `AGENTOS_AUTO_RESUME=0`; log at `/api/auto-resume`.
 - **Show 10 / 25 / 50 / All** selector, sorted by most-recent activity.
 - **⚠ Needs attention** toggle — filter to only sessions waiting on you (WAITING / SITTING /
   SLEEPING) across all projects.
@@ -355,7 +361,7 @@ when changing `app.js` / `style.css` so browsers don't serve stale copies.
 - "Copy resume command" button; acknowledge/snooze a waiting session
 - Per-tool Approve/Deny buttons in web chat (needs an MCP permission server)
 - Stats / usage page (token & cost rollups)
-- Live history streaming was completed; WebSocket push was evaluated but adaptive polling kept
+- Live history streaming was completed; push now runs over SSE (`/api/events`), with polling as fallback
 
 ---
 
