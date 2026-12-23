@@ -318,8 +318,10 @@ def enforce_budgets() -> dict:
         verdict = budgets.over(s, cost=ledger.for_family(s), cap=cap)
         if not verdict["over"]:
             continue
-        # After a compaction the pane, and so its level, keeps the original id.
-        for target in [sid, *parser.fork_ancestors(ledger.path_for(sid) or "")]:
+        # After a compaction the pane, and so its level, keeps the original id;
+        # a compacted transcript can also be resumed under its own.
+        family = [os.path.basename(p)[:-6] for p in parser.fork_family(sid)]
+        for target in {sid, *family, *parser.fork_ancestors(ledger.path_for(sid) or "")}:
             if get(target) != DEFAULT:
                 set(target, DEFAULT)
         budgets.mark_enforced(sid)

@@ -145,6 +145,13 @@ def test_a_cap_on_the_compacted_card_stops_the_original_session(compacted):
     assert autonomy.get("root") == "manual"
 
 
+def test_a_cap_on_the_original_stops_a_resumed_compacted_session(compacted):
+    autonomy.set("child", "yolo")
+    budgets.set_cap("root", 40.0)
+    autonomy.enforce_budgets()
+    assert autonomy.get("child") == "manual"
+
+
 # ---- fleet cap ---------------------------------------------------------------
 
 def test_the_fleet_cap_pauses_autonomy():
