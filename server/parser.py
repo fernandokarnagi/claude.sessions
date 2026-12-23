@@ -613,7 +613,58 @@ def get_summary(session_id: str) -> Optional[dict]:
 def session_path(session_id: str) -> Optional[str]:
     """Absolute path to a session's transcript, or None."""
     matches = glob.glob(os.path.join(PROJECTS_DIR, "*", f"{session_id}.jsonl"))
-    return matches[0] if matches else None
+    if not matches:
+        return None
+    path, seen = matches[0], {matches[0]}
+    while True:                       # follow compaction forks to the live file
+        child = _fork_child(path)
+        if child is None or child in seen:
+            return path
+        path = child
+        seen.add(path)
+
+
+# Claude Code (>= 2.1.337) compacts into a NEW transcript whose head carries a
+# compact_boundary system entry with forkedFrom.sessionId = the old id. The tmux
+# pane keeps the old name, so without this the board reads a dead file.
+_FORK_HEAD = 32768
+_fork_parents: dict[str, Optional[str]] = {}
+
+
+def fork_parent(path: str) -> Optional[str]:
+    """Session id this transcript was compacted out of, or None."""
+    if path in _fork_parents:
+        return _fork_parents[path]
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(_FORK_HEAD)
+    except OSError:
+        return None
+    lines = head.split(b"\n")
+    complete = lines[:-1]
+    parent = None
+    for ln in complete[:10]:
+        if b'"forkedFrom"' not in ln:
+            continue
+        try:
+            d = json.loads(ln)
+        except ValueError:
+            continue
+        if d.get("subtype") == "compact_boundary":   # not a user --fork-session
+            parent = (d.get("forkedFrom") or {}).get("sessionId")
+            break
+    # A brand-new file may not have its head written yet: don't cache a miss.
+    if parent or len(complete) >= 10 or len(head) >= _FORK_HEAD:
+        _fork_parents[path] = parent
+    return parent
+
+
+def _fork_child(path: str) -> Optional[str]:
+    """Newest transcript in the same project compacted out of `path`."""
+    sid = os.path.basename(path)[:-6]
+    kids = [p for p in glob.glob(os.path.join(os.path.dirname(path), "*.jsonl"))
+            if p != path and fork_parent(p) == sid]
+    return max(kids, key=os.path.getmtime, default=None)
 
 
 def tail_activities(path: str, offset: int) -> tuple[list[dict], int]:
@@ -659,16 +710,17 @@ def tail_activities(path: str, offset: int) -> tuple[list[dict], int]:
 
 def session_mtime(session_id: str) -> Optional[float]:
     """Current transcript mtime for a session, or None if not found."""
-    matches = glob.glob(os.path.join(PROJECTS_DIR, "*", f"{session_id}.jsonl"))
+    path = session_path(session_id)
     try:
-        return os.path.getmtime(matches[0]) if matches else None
+        return os.path.getmtime(path) if path else None
     except OSError:
         return None
 
 
 def _summary_for_id(session_id: str) -> Optional[dict]:
-    matches = glob.glob(os.path.join(PROJECTS_DIR, "*", f"{session_id}.jsonl"))
-    return _summary_for(matches[0]) if matches else None
+    path = session_path(session_id)
+    s = _summary_for(path) if path else None
+    return dict(s, session_id=session_id) if s else None   # keep the board's id
 
 
 def _field_match(q: str, fields: list) -> bool:
@@ -727,13 +779,13 @@ def search_sessions(query: str, limit: int = 50, extra_titles: dict | None = Non
 
 def get_session(session_id: str) -> Optional[dict]:
     """Full detail for one session: summary header + events in DESC order."""
-    matches = glob.glob(os.path.join(PROJECTS_DIR, "*", f"{session_id}.jsonl"))
-    if not matches:
+    path = session_path(session_id)
+    if not path:
         return None
-    path = matches[0]
     summary = _summary_for(path)
     if not summary:
         return None
+    summary = dict(summary, session_id=session_id)   # keep the board's id
 
     activities: list[dict] = []
     for evt in _iter_events(path):

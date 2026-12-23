@@ -59,13 +59,23 @@ def _put(q: asyncio.Queue, ev: dict) -> None:
 
 
 def _files() -> dict[str, tuple]:
-    out = {}
+    out: dict[str, tuple] = {}
+    forks: list[tuple[str, tuple]] = []
     for p in glob.glob(os.path.join(parser.PROJECTS_DIR, "*", "*.jsonl")):
         try:
             st = os.stat(p)
         except OSError:
             continue
-        out[os.path.basename(p)[:-6]] = (st.st_size, st.st_mtime_ns)
+        sid = os.path.basename(p)[:-6]
+        out[sid] = (st.st_size, st.st_mtime_ns)
+        # A compacted-out file also wakes the page open on its root id.
+        parent, seen = parser.fork_parent(p), {sid}
+        while parent and parent not in seen:
+            seen.add(parent)
+            forks.append((parent, out[sid]))
+            parent = parser.fork_parent(os.path.join(os.path.dirname(p), parent + ".jsonl"))
+    for parent, st in forks:
+        out[parent] = (out.get(parent), st)
     return out
 
 

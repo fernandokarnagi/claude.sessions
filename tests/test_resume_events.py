@@ -88,3 +88,22 @@ def test_foreign_origin_and_host_are_refused():
     assert c.post("/api/auto-resume", headers={"Origin": "https://evil.example"}).status_code == 403
     assert c.get("/api/auto-resume", headers={"Host": "evil.example"}).status_code == 403
     assert c.get("/api/auto-resume", headers={"Origin": "null"}).status_code == 403
+
+
+def test_session_path_follows_compaction_fork(tmp_path, monkeypatch):
+    from server import parser
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.setattr(parser, "PROJECTS_DIR", str(tmp_path))
+    parser._fork_parents.clear()
+    (proj / "old.jsonl").write_text(json.dumps({"type": "user"}) + "\n")
+    head = [{"type": "session-owner"},
+            {"type": "system", "subtype": "compact_boundary",
+             "forkedFrom": {"sessionId": "old"}}]
+    (proj / "new.jsonl").write_text("".join(json.dumps(d) + "\n" for d in head))
+    # A user --fork-session copy is a separate conversation: not followed.
+    (proj / "branch.jsonl").write_text(json.dumps(
+        {"type": "system", "forkedFrom": {"sessionId": "new"}}) + "\n")
+    assert parser.session_path("old") == str(proj / "new.jsonl")
+    files = events._files()
+    assert files["old"][1] == files["new"]       # child writes wake the root id
