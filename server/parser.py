@@ -659,6 +659,32 @@ def fork_parent(path: str) -> Optional[str]:
     return parent
 
 
+def fork_ancestors(path: str) -> list[str]:
+    """Session ids this transcript was compacted out of, nearest first."""
+    out, seen = [], {os.path.basename(path)[:-6]}
+    parent = fork_parent(path)
+    while parent and parent not in seen:
+        seen.add(parent)
+        out.append(parent)
+        parent = fork_parent(os.path.join(os.path.dirname(path), parent + ".jsonl"))
+    return out
+
+
+def fork_family(session_id: str) -> list[str]:
+    """A session's transcript and every one compacted out of it, parents first."""
+    out = glob.glob(os.path.join(PROJECTS_DIR, "*", f"{session_id}.jsonl"))[:1]
+    if not out:
+        return []
+    kids: dict[str, list[str]] = {}
+    for p in glob.glob(os.path.join(os.path.dirname(out[0]), "*.jsonl")):
+        parent = fork_parent(p)
+        if parent:
+            kids.setdefault(parent, []).append(p)
+    for path in out:                  # grows as descendants are found
+        out += [p for p in kids.get(os.path.basename(path)[:-6], []) if p not in out]
+    return out
+
+
 def _fork_child(path: str) -> Optional[str]:
     """Newest transcript in the same project compacted out of `path`."""
     sid = os.path.basename(path)[:-6]

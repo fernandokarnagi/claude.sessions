@@ -315,11 +315,13 @@ def enforce_budgets() -> dict:
         cap = caps.get(sid)
         if not cap or budgets.was_enforced(sid):
             continue
-        verdict = budgets.over(s, cost=c, cap=cap)
+        verdict = budgets.over(s, cost=ledger.for_family(s), cap=cap)
         if not verdict["over"]:
             continue
-        if get(sid) != DEFAULT:
-            set(sid, DEFAULT)
+        # After a compaction the pane, and so its level, keeps the original id.
+        for target in [sid, *parser.fork_ancestors(ledger.path_for(sid) or "")]:
+            if get(target) != DEFAULT:
+                set(target, DEFAULT)
         budgets.mark_enforced(sid)
         out["stopped"].append(sid)
         print(f"[budget] {sid[:8]} spent ${verdict['usd']:.2f} of "

@@ -69,11 +69,7 @@ def _files() -> dict[str, tuple]:
         sid = os.path.basename(p)[:-6]
         out[sid] = (st.st_size, st.st_mtime_ns)
         # A compacted-out file also wakes the page open on its root id.
-        parent, seen = parser.fork_parent(p), {sid}
-        while parent and parent not in seen:
-            seen.add(parent)
-            forks.append((parent, out[sid]))
-            parent = parser.fork_parent(os.path.join(os.path.dirname(p), parent + ".jsonl"))
+        forks += [(parent, out[sid]) for parent in parser.fork_ancestors(p)]
     for parent, st in forks:
         out[parent] = (out.get(parent), st)
     return out

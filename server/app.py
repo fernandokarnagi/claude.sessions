@@ -209,7 +209,7 @@ def _decorate(summary: dict, web_mtimes: dict, running: set[str],
     caps = caps if caps is not None else budgets.all_caps()
     cap = caps.get(sid)
     summary["cost"] = cost
-    summary["budget"] = budgets.over(summary, cost=cost, cap=cap) if cap else None
+    summary["budget"] = budgets.over(summary, cost=ledger.for_family(summary), cap=cap) if cap else None
     return _apply_delegating(summary)
 
 
@@ -2264,7 +2264,7 @@ def api_get_budget(session_id: str):
     if not summary:
         return {"session_id": session_id, "cap": cap, "usd": 0.0,
                 "over": False, "priced": False}
-    out = budgets.over(summary, cap=cap)
+    out = budgets.over(summary, cost=ledger.for_family(summary), cap=cap)
     out["session_id"] = session_id
     out["enforced"] = budgets.was_enforced(session_id)
     return out

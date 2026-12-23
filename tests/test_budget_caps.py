@@ -1,5 +1,6 @@
 """The autonomy watcher's budget brake: what a cap actually does to a session."""
 
+import json
 import os
 import sys
 
@@ -101,6 +102,47 @@ def test_an_unpriced_session_never_trips_a_cap(fleet):
     budgets.set_cap("rich", 0.01)
     assert autonomy.enforce_budgets()["stopped"] == []
     assert autonomy.get("rich") == "yolo"
+
+
+# ---- compaction --------------------------------------------------------------
+
+@pytest.fixture
+def compacted(fleet, tmp_path, monkeypatch):
+    """root spent $25, then compacted into child: one copied message, $25 new."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.setattr(parser, "PROJECTS_DIR", str(tmp_path))
+    parser._fork_parents.clear()
+
+    def msg(mid):
+        return {"type": "assistant", "message": {
+            "id": mid, "model": "claude-opus-5", "usage": {"output_tokens": 1_000_000}}}
+    head = {"type": "system", "subtype": "compact_boundary",
+            "forkedFrom": {"sessionId": "root"}}
+    for name, rows in (("root", [msg("a")]), ("child", [head, msg("a"), msg("b")])):
+        (proj / f"{name}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    fleet[:] = [summary("root"), summary("child", out=2_000_000)]
+
+
+def test_spend_after_compaction_counts_against_the_original_cap(compacted):
+    assert ledger.for_family(summary("root"))["usd"] == pytest.approx(50.0)
+    autonomy.set("root", "yolo")
+    budgets.set_cap("root", 40.0)      # over the root file's own $25
+    assert autonomy.enforce_budgets()["stopped"] == ["root"]
+    assert autonomy.get("root") == "manual"
+
+
+def test_a_message_copied_by_compaction_is_not_charged_twice(compacted):
+    autonomy.set("root", "yolo")
+    budgets.set_cap("root", 60.0)      # under the $75 a plain sum would give
+    assert autonomy.enforce_budgets()["stopped"] == []
+
+
+def test_a_cap_on_the_compacted_card_stops_the_original_session(compacted):
+    autonomy.set("root", "yolo")
+    budgets.set_cap("child", 10.0)
+    autonomy.enforce_budgets()
+    assert autonomy.get("root") == "manual"
 
 
 # ---- fleet cap ---------------------------------------------------------------

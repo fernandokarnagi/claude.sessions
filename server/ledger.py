@@ -77,6 +77,54 @@ def for_session(summary: dict) -> dict:
     return dict(out)
 
 
+# transcript paths -> (their mtimes and sizes, cost dict)
+_family_cache: dict[tuple, tuple[list, dict]] = {}
+
+
+def for_family(summary: dict) -> dict:
+    """for_session(), plus what was spent in transcripts compacted out of it.
+
+    A spend cap must use this: compaction moves the session to a new file. The
+    new file repeats some of the old one's messages, so a message counts only
+    in the first file that holds it.
+    """
+    paths = parser.fork_family((summary or {}).get("session_id") or "")
+    if len(paths) < 2:
+        return for_session(summary)
+    key = tuple(paths)
+    stamp = [(st.st_mtime, st.st_size) for st in map(os.stat, paths)]
+    cached = _family_cache.get(key)
+    if cached and cached[0] == stamp:
+        return dict(cached[1])
+
+    by_model: dict = {}
+    seen: set = set()
+    for path in paths:
+        ids = set()
+        for evt in parser._iter_events(path):
+            msg = evt.get("message")
+            usage = msg.get("usage") if isinstance(msg, dict) else None
+            if not isinstance(usage, dict) or msg.get("id") in seen:
+                continue
+            if msg.get("id"):
+                ids.add(msg["id"])
+            _add(by_model.setdefault(msg.get("model"), dict(ZERO)), {
+                "input": usage.get("input_tokens") or 0,
+                "output": usage.get("output_tokens") or 0,
+                "cache_read": usage.get("cache_read_input_tokens") or 0,
+                "cache_creation": usage.get("cache_creation_input_tokens") or 0})
+        seen |= ids
+
+    out = dict(for_session(summary), usd=0.0, per_bucket={})
+    for model, toks in by_model.items():
+        c = prices.cost(model, toks)
+        if c["priced"]:
+            out.update(priced=True, billing=c["billing"], usd=out["usd"] + c["usd"])
+            _add(out["per_bucket"], c["per_bucket"])
+    _family_cache[key] = (stamp, out)
+    return dict(out)
+
+
 # ---- Fleet totals ------------------------------------------------------------
 
 def _hours(summary: dict) -> float:
