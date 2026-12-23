@@ -9,12 +9,6 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV="$DIR/.venv"
 PORT="${PORT:-8765}"
 
-# Load Slack credentials if present (gitignored). Without these the Slack bot
-# stays disabled and the dashboard runs web-only.
-if [ -f "$DIR/.env.slack" ]; then
-    # shellcheck disable=SC1091
-    source "$DIR/.env.slack"
-fi
 export PYTHONUNBUFFERED=1
 
 if [ ! -x "$VENV/bin/python" ]; then
@@ -30,4 +24,7 @@ fi
 
 echo "Dashboard → http://127.0.0.1:$PORT"
 cd "$DIR"
-exec "$VENV/bin/python" -m uvicorn server.app:app --host 127.0.0.1 --port "$PORT" "$@"
+# Open SSE streams never end by themselves; without a limit the old server (and
+# its yolo watcher) outlives a restart.
+exec "$VENV/bin/python" -m uvicorn server.app:app --host 127.0.0.1 --port "$PORT" \
+    --timeout-graceful-shutdown 3 "$@"

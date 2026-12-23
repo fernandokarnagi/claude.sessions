@@ -1858,12 +1858,15 @@ def answer(session_id: str, choice: int, text: str = "",
     if not before or verify <= 0:
         return {"ok": True}      # nothing was up, or the caller doesn't care
 
-    waited = 0.0
+    # Two looks in a row: a capture taken mid-repaint can miss a gate that is
+    # still up, and one such miss would report a swallowed keypress as landed.
+    waited, gone = 0.0, 0
     while waited < verify:
         time.sleep(0.4)
         waited += 0.4
         now = prompt_sig(parse_prompt(capture_pane(session_id, history=0) or ""))
-        if now != before:
+        gone = gone + 1 if now != before else 0
+        if gone == 2:
             return {"ok": True}
     return {"ok": False,
             "error": "the gate is still on screen — the keypress didn't take"}

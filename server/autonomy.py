@@ -3,7 +3,7 @@ autonomy.py — per-session autonomy levels + an auto-approver for live gates.
 
 Levels (per session, persisted to server/.autonomy.json; absence == manual):
 
-  manual      every permission gate waits for a human (dashboard / Slack).
+  manual      every permission gate waits for a human (dashboard).
   auto-safe   auto-approve read-only / low-risk gates; escalate writes &
               shell commands to a human.
   yolo        auto-approve every permission gate (pick the affirmative
@@ -11,15 +11,11 @@ Levels (per session, persisted to server/.autonomy.json; absence == manual):
               it still waits for a human at every level (see is_choice).
 
 A background watcher (start_watcher) scans live tmux gates and applies the
-policy. It is the *single* authority for auto-answering — the Slack watcher
-only POSTS gates for sessions still on `manual`. Two kill switches disable all
+policy. It is the *single* authority for auto-answering. Two kill switches disable all
 auto-answering without changing per-session levels:
 
   * env AUTONOMY_DISABLED=1   (process-wide, set before launch)
   * set_paused(True)          (runtime toggle, e.g. from the triage view)
-
-This module never imports slackbot (avoids an import cycle); callers register a
-notify hook via set_auto_answer_hook so an auto-answer can be mirrored to Slack.
 """
 
 from __future__ import annotations
@@ -29,7 +25,7 @@ import os
 import re
 import threading
 import time
-from typing import Callable, Optional
+from typing import Optional
 
 from . import agyparser, budgets, ledger, parser, tmuxio
 
@@ -43,9 +39,6 @@ DEFAULT = "manual"
 _paused = False
 _started = False
 
-# Hook(sid, level, choice, prompt) called best-effort after an auto-answer.
-_hook: Optional[Callable[[str, str, int, dict], None]] = None
-
 # {sid: (gate signature, when)} for the last gate we answered, so we don't press
 # twice while it lingers on screen for a poll or two.
 #
@@ -55,7 +48,7 @@ _hook: Optional[Callable[[str, str, int, dict], None]] = None
 # the memory only long enough to cover the repaint is the safe way round: press
 # again a moment later at worst, versus never pressing at all.
 _answered: dict[str, tuple[str, float]] = {}
-ANSWERED_TTL = 15.0
+ANSWERED_TTL = 3.0
 
 # {sid: (gate signature, attempts)} for answers that didn't take. A keypress
 # into a TUI can be swallowed mid-repaint; before tmuxio.answer verified its
@@ -74,9 +67,6 @@ POLL_SECS = float(os.environ.get("AUTONOMY_POLL_SECS", "2"))
 BUDGET_SECS = float(os.environ.get("BUDGET_POLL_SECS", "30"))
 _last_budget_check = 0.0
 
-# Hook(sid|None, event, detail) called best-effort when a budget cap fires.
-# `sid` is None for the fleet cap. Events: "session-cap", "fleet-cap".
-_budget_hook: Optional[Callable[[Optional[str], str, dict], None]] = None
 
 
 # --- persistent per-session levels ------------------------------------------
@@ -154,19 +144,6 @@ def set_paused(paused: bool) -> bool:
     global _paused
     _paused = bool(paused)
     return _paused
-
-
-def set_auto_answer_hook(fn: Optional[Callable[[str, str, int, dict], None]]) -> None:
-    global _hook
-    _hook = fn
-
-
-def set_budget_hook(fn: Optional[Callable[[Optional[str], str, dict], None]]) -> None:
-    """Register the notifier for a cap firing. Separate from the auto-answer
-    hook: a budget stop is not an answer, and mirroring it as one would read
-    in Slack as though the agent had approved something."""
-    global _budget_hook
-    _budget_hook = fn
 
 
 # --- policy -----------------------------------------------------------------
@@ -289,10 +266,10 @@ def _note_failure(sid: str, sig: str, level: str, choice: int, err: str) -> None
     fsig, n = _fails.get(sid, ("", 0))
     n = n + 1 if fsig == sig else 1
     _fails[sid] = (sig, n)
-    print(f"[autonomy] {sid[:8]} {level} → option {choice} DIDN'T TAKE "
+    print(f"[autonomy] {time.strftime('%F %T')} {sid[:8]} {level} → option {choice} DIDN'T TAKE "
           f"(attempt {n}/{MAX_ATTEMPTS}): {err}")
     if n >= MAX_ATTEMPTS:
-        print(f"[autonomy] {sid[:8]} giving up on this gate — needs a human")
+        print(f"[autonomy] {time.strftime('%F %T')} {sid[:8]} giving up on this gate — needs a human")
 
 
 # --- watcher ----------------------------------------------------------------
@@ -304,15 +281,6 @@ def _agy_pending_ids() -> set:
             and agyparser.parse_gate(tmuxio.capture_pane(sid)) is not None}
 
 
-def _notify_budget(sid: Optional[str], event: str, detail: dict) -> None:
-    if not _budget_hook:
-        return
-    try:
-        _budget_hook(sid, event, detail)
-    except Exception as e:
-        print(f"[budget] hook failed: {e}")
-
-
 def enforce_budgets() -> dict:
     """Stop sessions that have spent past their cap.
 
@@ -321,8 +289,7 @@ def enforce_budgets() -> dict:
     whole watcher pauses. Nothing is killed — a cap is a brake, not a bin.
 
     Each breach acts once (budgets.mark_enforced), so raising a cap is the
-    only way to release a session, and a lingering breach doesn't re-post to
-    Slack on every pass.
+    only way to release a session.
 
     Only sessions with a metered model can breach; see budgets.over. The
     fleet total covers Claude transcripts only — agy, grok and opencode carry
@@ -357,7 +324,6 @@ def enforce_budgets() -> dict:
         out["stopped"].append(sid)
         print(f"[budget] {sid[:8]} spent ${verdict['usd']:.2f} of "
               f"${cap:.2f} cap → forced to manual")
-        _notify_budget(sid, "session-cap", verdict)
 
     out["total_usd"] = total
     if fleet and budgets.fleet_over(total) and not budgets.fleet_enforced():
@@ -366,7 +332,6 @@ def enforce_budgets() -> dict:
         out["fleet_stopped"] = True
         print(f"[budget] fleet spent ${total:.2f} of ${fleet:.2f} cap "
               f"→ autonomy paused")
-        _notify_budget(None, "fleet-cap", {"usd": total, "cap": fleet})
     return out
 
 
@@ -410,12 +375,7 @@ def _watch() -> None:
                         continue
                     _fails.pop(sid, None)
                     _mark_answered(sid, sig)
-                    print(f"[autonomy] {sid[:8]} {level} → auto-answered option {choice}")
-                    if _hook:
-                        try:
-                            _hook(sid, level, choice, p)
-                        except Exception as e:
-                            print(f"[autonomy] hook failed: {e}")
+                    print(f"[autonomy] {time.strftime('%F %T')} {sid[:8]} {level} → auto-answered option {choice}")
                 # Antigravity (agy) gates use a key chord (ctrl+k approve), not a
                 # numbered menu, so they aren't in pending_ids — handle separately.
                 agy_gated = _agy_pending_ids()
@@ -438,12 +398,7 @@ def _watch() -> None:
                         continue
                     _fails.pop(sid, None)
                     _mark_answered(sid, sig)
-                    print(f"[autonomy] {sid[:8]} {level} → auto-approved agy gate")
-                    if _hook:
-                        try:
-                            _hook(sid, level, choice, p)
-                        except Exception as e:
-                            print(f"[autonomy] hook failed: {e}")
+                    print(f"[autonomy] {time.strftime('%F %T')} {sid[:8]} {level} → auto-approved agy gate")
                 # Forget gates that have cleared, so a re-gate is acted on afresh.
                 cleared = gated | agy_gated
                 for sid in list(_answered):

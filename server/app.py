@@ -29,7 +29,7 @@ from pydantic import BaseModel
 from . import (agents, agyparser, archives, attention, autonomy, bqr, budgets,
                descriptions, emails, events, grokparser, index, ledger, models, ollamausage,
                m365, opencodeparser, overrides, parser, pins, prices, projects,
-               registry, resume, runner, slackbot, subagents, summaries, summarizer,
+               registry, resume, runner, subagents, summaries, summarizer,
                tasks, tmuxio, workflows)
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -40,9 +40,8 @@ app = FastAPI(title="Agent OS")
 @app.on_event("startup")
 def _start_background():
     # Auto-approver for sessions on auto-safe/yolo (always on; honours its own
-    # kill switches). Slack is a no-op unless its tokens are set.
+    # kill switches).
     autonomy.start_watcher()
-    slackbot.start()
     resume.start()     # "continue" after a transient API error (see resume.py)
     events.start()     # SSE change feed; idle until a browser subscribes
 
@@ -87,7 +86,7 @@ async def local_only(request, call_next):
     """Refuse other websites. Binding to 127.0.0.1 keeps the LAN out, but any
     page open in the browser can still POST here (CSRF) or reach it through a
     rebound DNS name. A foreign Host or Origin header gives both away; local
-    tools (curl, MCP, Slack bridge) send no Origin."""
+    tools (curl, MCP) send no Origin."""
     origin = request.headers.get("origin")
     if (_host_of(request.headers.get("host", "")) not in _LOCAL_HOSTS
             or (origin is not None and _host_of(origin) not in _LOCAL_HOSTS)):

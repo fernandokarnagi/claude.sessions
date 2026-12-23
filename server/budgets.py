@@ -162,7 +162,7 @@ def fleet_over(total_usd: float) -> bool:
 # ---- enforcement marks -------------------------------------------------------
 #
 # The watcher runs every few seconds; without a mark it would force the same
-# session to manual — and send the same Slack line — on every pass.
+# session to manual on every pass.
 
 def was_enforced(session_id: str) -> bool:
     with _lock:

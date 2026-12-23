@@ -32,7 +32,6 @@ def fleet(tmp_path, monkeypatch):
     monkeypatch.setattr(prices, "_cache", {"at": 0.0, "data": {}})
     ledger._session_cache.clear()
     autonomy.set_paused(False)
-    autonomy.set_budget_hook(None)
     autonomy._last_budget_check = 0.0
 
     sessions = [summary("rich"), summary("thrifty", out=1_000)]
@@ -135,7 +134,7 @@ def test_the_fleet_total_is_the_sum_of_the_sessions():
     assert out["total_usd"] == pytest.approx(25.025)
 
 
-# ---- kill switch and notifications -------------------------------------------
+# ---- kill switch -------------------------------------------------------------
 
 def test_the_kill_switch_stops_enforcement(monkeypatch):
     monkeypatch.setenv("BUDGETS_DISABLED", "1")
@@ -146,25 +145,6 @@ def test_the_kill_switch_stops_enforcement(monkeypatch):
     assert out["stopped"] == []
     assert autonomy.get("rich") == "yolo"
     assert autonomy.is_paused() is False
-
-
-def test_both_kinds_of_breach_are_notified():
-    seen = []
-    autonomy.set_budget_hook(lambda sid, event, detail: seen.append((sid, event)))
-    budgets.set_cap("rich", 10.0)
-    budgets.set_fleet_cap(10.0)
-    autonomy.enforce_budgets()
-    assert seen == [("rich", "session-cap"), (None, "fleet-cap")]
-
-
-def test_a_broken_notifier_does_not_stop_the_brake():
-    def boom(sid, event, detail):
-        raise RuntimeError("slack is down")
-    autonomy.set_budget_hook(boom)
-    autonomy.set("rich", "yolo")
-    budgets.set_cap("rich", 10.0)
-    assert autonomy.enforce_budgets()["stopped"] == ["rich"]
-    assert autonomy.get("rich") == "manual"
 
 
 # ---- the watcher's throttle --------------------------------------------------

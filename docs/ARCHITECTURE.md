@@ -5,7 +5,7 @@
 > Mode: standard
 > Style: narrative
 > Evidence quality: strong (graph: 1514 nodes / 7275 edges, rev 4; impact + smell analysis; 2 targeted source reads)
-> Coverage: all four planes expanded; `parser.py`, `tmuxio.py`, `app.py`, `autonomy.py` and the frontend controllers covered in depth. Provider parsers, Slack, MCP and the persisted-state modules summarized. Per-method detail deliberately omitted (standard mode).
+> Coverage: all four planes expanded; `parser.py`, `tmuxio.py`, `app.py`, `autonomy.py` and the frontend controllers covered in depth. Provider parsers, MCP and the persisted-state modules summarized. Per-method detail deliberately omitted (standard mode).
 
 ---
 
@@ -31,7 +31,6 @@ The `ix` auto-clustering splits the repo into 14 generic regions all labelled `S
 ```
                          ┌──────────────── EDGES ────────────────┐
    browser ──────────────►  app.py (FastAPI, 50 members)         │
-   Slack   ──────────────►  slackbot.py                          │
    MCP client ───────────►  mcp_server.py                        │
    terminal ─────────────►  watch_session.py                     │
                          └───────────┬───────────────────────────┘
@@ -55,7 +54,7 @@ The `ix` auto-clustering splits the repo into 14 generic regions all labelled `S
 
 **Policy / state plane.** Small, single-purpose modules, each owning one gitignored JSON file. `autonomy.py` is the only one with behavior rather than storage: it runs a background watcher that is the *single* authority for auto-answering gates.
 
-**Edges.** `app.py` is the HTTP surface (session CRUD, tmux answer, dispatch, relay, tasks, projects, SSE) plus static serving with a `no-store` middleware. `slackbot.py` mirrors gates into Slack over Socket Mode. `mcp_server.py` (new, uncommitted) exposes fleet state to MCP clients. The frontend is plain static files — no build step.
+**Edges.** `app.py` is the HTTP surface (session CRUD, tmux answer, dispatch, relay, tasks, projects, SSE) plus static serving with a `no-store` middleware. `mcp_server.py` (new, uncommitted) exposes fleet state to MCP clients. The frontend is plain static files — no build step.
 
 ### 3. How It Works
 
@@ -67,8 +66,7 @@ The `ix` auto-clustering splits the repo into 14 generic regions all labelled `S
 
 **The gate loop (what makes it a control plane).** `capture_pane` screenshots a live pane; a regex over numbered `❯ N.` rows detects a pending permission prompt and rejects idle/running screens. `pending_ids()` caches a full-fleet scan with a 1s TTL. Three consumers race for that result and they are deliberately not symmetric:
 
-- the **autonomy watcher** applies policy first — `yolo` approves every permission gate, `auto-safe` approves read-only gates and escalates writes and shell commands, `manual` never acts. No level answers a multiple-choice question (a numbered menu with no yes/no in it): that is a decision about the work, not about risk, so it always waits for a human and is posted to Slack even on a `yolo` session;
-- **Slack** posts a gate only for sessions still on `manual`, so a gate is never double-handled;
+- the **autonomy watcher** applies policy first — `yolo` approves every permission gate, `auto-safe` approves read-only gates and escalates writes and shell commands, `manual` never acts. No level answers a multiple-choice question (a numbered menu with no yes/no in it): that is a decision about the work, not about risk, so it always waits for a human even on a `yolo` session;
 - the **browser** shows the gate in the To-do rail and the detail approval panel.
 
 An answer is `tmux send-keys` of a digit plus Enter, with optional follow-up text for the "tell Claude what to do differently" option.
@@ -87,7 +85,7 @@ The watch-column view is worth calling out because it is structurally unusual: a
 
 **`server/app.py`** — 1318 lines, 50 top-level members, fan-out 34. The HTTP surface and the assembly point: `api_sessions`, `api_triage`, `api_session`, `api_send`, `api_answer_multi`, `api_relay`, `api_tasks`, `api_projects`, `event_stream`, plus a Pydantic body class per POST. Flagged a god module, and it is one — but it is a *thin* god module: routing and orchestration, with the logic in the modules it calls.
 
-**`server/autonomy.py`** — the only policy module with a background thread. Levels persist to `.autonomy.json`; absence means `manual`. Two independent kill switches: `AUTONOMY_DISABLED=1` at launch, `set_paused(True)` at runtime. It never imports `slackbot` — callers register a notify hook via `set_auto_answer_hook` instead, purely to avoid an import cycle.
+**`server/autonomy.py`** — the only policy module with a background thread. Levels persist to `.autonomy.json`; absence means `manual`. Two independent kill switches: `AUTONOMY_DISABLED=1` at launch, `set_paused(True)` at runtime.
 
 **`server/registry.py`** — tiny, and a good example of the repo's style. WEB-vs-CLI origin is not a sticky flag: it records the transcript mtime at the end of each web-driven turn, and if the file is written after that, the session flips back to CLI. State inferred from the filesystem rather than tracked.
 
@@ -99,11 +97,10 @@ The dependency shape is a **wide-but-shallow star**: `app.py` imports 34 things 
 
 The genuine coupling points:
 
-- **`tmuxio.capture_pane`** — 27 callers spread across `app.py`, `agyparser.py`, `autonomy.py`, `slackbot.py`. Any change to its return shape or its idle/running detection reaches the whole fleet view. Run `ix impact capture_pane` before touching it.
+- **`tmuxio.capture_pane`** — callers spread across `app.py`, `agyparser.py`, `autonomy.py`. Any change to its return shape or its idle/running detection reaches the whole fleet view. Run `ix impact capture_pane` before touching it.
 - **`parser.list_sessions` / `compute_status`** — every list, search, triage and status endpoint funnels through these, so status semantics are effectively a public API.
 - **`_decorate` in `app.py`** — 14 callers. The single place where transcript facts and app-side state are merged. New per-session state belongs here, not in individual endpoints.
 - **`esc` and `getJSON` in `app.js`** — 35 and 19 callers. `esc` is the XSS boundary for the entire UI; every renderer depends on it being escape-first.
-- **`autonomy.py` ↔ `slackbot.py`** — deliberately one-directional via a registered hook. Preserve that; a direct import reintroduces the cycle.
 
 Provider parsers (`agyparser.py`, `grokparser.py`) both import `parser.py` and `tmuxio.py` and are imported by `app.py` and `autonomy.py`. They are peers of the Claude path, not wrappers around it.
 
@@ -111,7 +108,7 @@ Provider parsers (`agyparser.py`, `grokparser.py`) both import `parser.py` and `
 
 **Highest change sensitivity** — `tmuxio.py` and `parser.py`, both flagged high-risk shared dependencies. Between them they carry 173 member-level callers. Nothing else in the repo is close.
 
-**God modules** — `app.py` (fan-out 34), `parser.py` (fan-in 9, fan-out 16), `slackbot.py` (fan-out 19, fan-in 1). `slackbot.py` is the odd one: high fan-out with a single importer means it reaches deep into the system while nothing depends on it — easy to break, cheap to disable.
+**God modules** — `app.py` (fan-out 34), `parser.py` (fan-in 9, fan-out 16).
 
 **Screen-scraping is inherently fragile.** Gate detection is a regex over rendered terminal output. A prompt-format change in any upstream agent breaks approvals silently — the gate simply stops being detected. This is the single most likely source of a future production bug, and it has no compile-time protection. `tests/test_answer_verify.py` and `test_error_line.py` are the guard rails.
 
@@ -133,7 +130,7 @@ export CLAUDE_PROJECTS_DIR="$HOME/.claude/projects"   # default; override if els
 .venv/bin/python -m pytest tests/ -q                  # test suite
 ```
 
-`serve.sh` creates `.venv`, installs deps, sources a gitignored `.env.slack` if present, and starts uvicorn.
+`serve.sh` creates `.venv`, installs deps and starts uvicorn.
 
 **Three rules that will bite you otherwise:**
 
@@ -181,7 +178,7 @@ graphify path "AttnRail" "WatchCols"
 
 **`server/runner.py`** — headless turns. Runs `claude --print --resume … --output-format stream-json` with cwd set to the session's project and streams events. Three members; the alternative to the live-pane write path.
 
-**`server/autonomy.py`** — per-session approval policy plus the watcher thread that enforces it. Sole auto-answer authority. Notifies Slack through a registered hook rather than an import.
+**`server/autonomy.py`** — per-session approval policy plus the watcher thread that enforces it. Sole auto-answer authority.
 
 **`server/registry.py`** — WEB/CLI origin, derived from the last web-driven transcript mtime. Lock-guarded, atomic-replace JSON persistence — the template the other state modules follow.
 
@@ -195,7 +192,6 @@ graphify path "AttnRail" "WatchCols"
 
 **`server/ollamausage.py`** — usage reporting for Ollama-cloud models, signed against `ollama.com` with the local ed25519 key. Self-contained; no live REPL needed.
 
-**`server/slackbot.py`** — Socket Mode integration. Watcher thread posts gates as button messages for `manual` sessions, updates them on resolution, handles replies and a `/pending` command. No-ops entirely when its env vars are absent.
 
 **`server/mcp_server.py`** — MCP surface over fleet state (`fleet_status`, `session_info`, `who_owns`). New and uncommitted; not yet part of the graph's dependency structure.
 
@@ -209,8 +205,8 @@ graphify path "AttnRail" "WatchCols"
 |---|---|---|---|
 | `parser.list_sessions` | boundary / read entry | transcript discovery + summaries | every list, search, triage endpoint |
 | `parser.compute_status` | pure policy | the 5-tier idle heuristic | `_decorate`, all status paths |
-| `tmuxio.capture_pane` | adapter | live pane text | 27 callers across app, providers, autonomy, Slack |
-| `tmuxio.answer` | actuator | gate response via send-keys | approval panel, Slack buttons, autonomy watcher |
+| `tmuxio.capture_pane` | adapter | live pane text | callers across app, providers, autonomy |
+| `tmuxio.answer` | actuator | gate response via send-keys | approval panel, autonomy watcher |
 | `app._decorate` | orchestrator | merge of transcript facts + app state + live clamp | 14 callers |
 | `autonomy.start_watcher` | background service | policy enforcement over live gates | app startup |
 | `Detail` (`app.js`) | view controller | one session: header, chat, approval, history | detail page and every watch column |

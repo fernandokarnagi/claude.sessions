@@ -5,7 +5,7 @@ tags: [ops]
 
 # Run and restart
 
-- Start: `./serve.sh` (creates `.venv`, installs `requirements.txt`, runs uvicorn on `PORT`, default 8765). Loads `.env.slack` if present.
+- Start: `./serve.sh` (creates `.venv`, installs `requirements.txt`, runs uvicorn on `PORT`, default 8765).
 - Restart safely:
   1. Check no Mailbox pull runs: open Mailboxes show no "Pulling…" status. Pulls run in-process (keyword-only, no subprocess), so a restart drops them; pull again after.
   2. `kill $(lsof -ti tcp:8765 -sTCP:LISTEN)`

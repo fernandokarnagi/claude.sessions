@@ -17,7 +17,7 @@ The local control plane for a fleet of coding-agent sessions (Claude Code, Antig
 - [[modules/read-plane]]: transcript parsers, search, cost
 - [[modules/write-plane]]: tmux driver, headless runner
 - [[modules/policy-state]]: autonomy, budgets, small JSON stores
-- [[modules/edges]]: HTTP API, Slack, MCP, static UI
+- [[modules/edges]]: HTTP API, MCP, static UI
 
 ## Features
 - [[features/mailbox]]: per-session M365 mail (pull, match, flags, Discuss)
@@ -27,5 +27,5 @@ The local control plane for a fleet of coding-agent sessions (Claude Code, Antig
 - [[features/push-and-resume]]: SSE change feed and auto "continue" after API drops
 
 ## Other sources
-- `README.md`, `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/SLACK.md`, `docs/AGENT_GATEWAY.md`
+- `README.md`, `docs/ARCHITECTURE.md`, `docs/MCP.md`, `docs/AGENT_GATEWAY.md`
 - `graphify-out/GRAPH_REPORT.md`: code graph (refresh with `graphify update .`)

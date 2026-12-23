@@ -78,6 +78,11 @@ def test_gate_that_wont_budge_is_a_failure(pane):
     assert "didn't take" in r["error"]
 
 
+def test_one_blank_capture_mid_repaint_is_not_success(pane):
+    pane(GATE, "", GATE)           # the gate flickers, then is still there
+    assert tmuxio.answer(SID, 1, verify=1.2)["ok"] is False
+
+
 def test_verify_zero_skips_the_wait(pane):
     pane(GATE)
     assert tmuxio.answer(SID, 1, verify=0)["ok"] is True

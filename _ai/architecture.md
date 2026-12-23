@@ -17,7 +17,7 @@ Transcripts are never modified. All app state lives in gitignored `server/.*.jso
 | Read | parser, agyparser, grokparser, opencodeparser, subagents, index, ledger, prices | [[modules/read-plane]] |
 | Write | tmuxio, runner | [[modules/write-plane]] |
 | Policy / state | autonomy, budgets, registry, overrides, descriptions, tasks, pins, projects, attention, archives, summaries | [[modules/policy-state]] |
-| Edges | app, slackbot, mcp_server, static UI | [[modules/edges]] |
+| Edges | app, mcp_server, static UI | [[modules/edges]] |
 | Integrations | m365, emails, bqr | [[features/mailbox]], [[features/bqr]] |
 
 High-risk modules: `tmuxio.py` (2.3k lines, screen parsing), `app.py` (2.6k lines, every endpoint), `parser.py`.

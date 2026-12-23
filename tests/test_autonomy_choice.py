@@ -5,7 +5,7 @@ A permission gate asks about risk ("run this command?"), and the autonomy level
 says how much risk the human already signed off on — so yolo can press yes. A
 multiple-choice question asks about the work ("which approach?"), and no level
 implies an answer to that. Those wait for a human at every level, including
-yolo, and reach Slack even on a session that otherwise answers itself.
+yolo.
 """
 
 from server import autonomy
