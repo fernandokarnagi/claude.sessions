@@ -59,6 +59,12 @@ ANSWERED_TTL = 3.0
 _fails: dict[str, tuple[str, int]] = {}
 MAX_ATTEMPTS = 3
 
+# {sid: (gate signature, first seen)} for gates kept off the screen because the
+# watcher is about to answer them (see will_answer). A gate still up after
+# HIDE_SECS is shown whatever the reason, so a hidden one can't park a session.
+_hidden: dict[str, tuple[str, float]] = {}
+HIDE_SECS = 10.0
+
 POLL_SECS = float(os.environ.get("AUTONOMY_POLL_SECS", "2"))
 
 # How often the watcher prices the fleet against its budget caps. Far slower
@@ -254,6 +260,7 @@ def _just_answered(sid: str, sig: str) -> bool:
 
 def _mark_answered(sid: str, sig: str) -> None:
     _answered[sid] = (sig, time.time())
+    _hidden.pop(sid, None)       # an identical next gate gets its own HIDE_SECS
 
 
 def _too_many_tries(sid: str, sig: str) -> bool:
@@ -270,6 +277,35 @@ def _note_failure(sid: str, sig: str, level: str, choice: int, err: str) -> None
           f"(attempt {n}/{MAX_ATTEMPTS}): {err}")
     if n >= MAX_ATTEMPTS:
         print(f"[autonomy] {time.strftime('%F %T')} {sid[:8]} giving up on this gate — needs a human")
+
+
+# --- what the dashboard shows -----------------------------------------------
+
+def will_answer(sid: str, prompt: Optional[dict]) -> bool:
+    """True while the watcher is about to answer this gate, so the dashboard
+    needn't show it. Only pass gates the watcher reads: it never sees a tmux
+    opencode gate, for one."""
+    if not prompt or not _started or is_paused():
+        return False
+    if decide(get(sid), prompt) is None:
+        return False
+    sig, now = _sig(prompt), time.time()
+    if _too_many_tries(sid, sig):
+        return False
+    prev, since = _hidden.get(sid, ("", 0.0))
+    if prev != sig:
+        _hidden[sid] = (sig, now)
+        return True
+    return now - since < HIDE_SECS
+
+
+def human_gated_ids() -> set[str]:
+    """tmuxio.pending_ids() minus the gates the watcher will answer itself, or
+    just did: pending_ids is cached, so it lags a gate that has cleared."""
+    levels = all()
+    return {sid for sid in tmuxio.pending_ids()
+            if levels.get(sid, DEFAULT) == DEFAULT
+            or ((p := tmuxio.pending(sid)) and not will_answer(sid, p))}
 
 
 # --- watcher ----------------------------------------------------------------

@@ -335,18 +335,17 @@ body.embed .attn-rail { display: none; }
 
 /* ---- Detail page ---- */
 .detail-header {
-  position: relative;   /* anchors the live indicator to the panel corner */
+  position: relative;
   background: var(--panel); border: 1px solid var(--border);
   border-radius: 10px; padding: 12px 14px; margin-bottom: 10px;
 }
-/* Live state is glanceable status, not an action — it sits in the panel's top
-   right corner rather than in the button row. The title reserves room for it so
-   a long name wraps instead of running underneath. */
+/* Live state plus Stop / Reset / Kill / Archive, in the panel's top right corner.
+   Floated, so a long title wraps beside it at any width. */
 .hdr-live {
-  position: absolute; top: 10px; right: 14px;
+  float: right; margin-left: 10px;
   display: flex; align-items: center; gap: 6px;
 }
-.detail-header h2 { margin: 0 0 6px; font-size: 18px; padding-right: 92px; }
+.detail-header h2 { margin: 0 0 6px; font-size: 18px; }
 .sess-title { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .icon-btn {
   background: var(--panel-2); color: var(--muted);
@@ -355,6 +354,10 @@ body.embed .attn-rail { display: none; }
   display: inline-flex; align-items: center; justify-content: center; padding: 0;
 }
 .icon-btn:hover { color: var(--accent); border-color: var(--accent); }
+.icon-btn.start { color: #3fb950; border-color: rgba(63,185,80,.5); }
+.icon-btn.danger { border-color: rgba(248,81,73,.5); }
+.icon-btn.danger:hover { border-color: #f85149; background: rgba(248,81,73,.25); }
+.icon-btn:disabled { opacity: .4; cursor: default; }
 .title-input {
   font-size: 17px; font-weight: 600; min-width: 320px; max-width: 100%;
   background: var(--panel); color: var(--text);
@@ -667,6 +670,7 @@ body.embed .attn-rail { display: none; }
    to win. Plain `.tasks-modal { width: … }` is silently ignored. */
 .modal.tasks-modal { width: min(1280px, 77vw); max-width: none; }
 .modal.tokens-modal { width: min(560px, 94vw); max-width: none; }
+.tokens-modal .hdr-btn { margin-left: 0; }
 .modal.question-modal { width: min(680px, 94vw); max-width: none; }
 .question-body { white-space: pre-wrap; word-break: break-word; line-height: 1.5;
   font-size: 14px; max-height: 60vh; overflow-y: auto; color: var(--text); }
@@ -1085,6 +1089,7 @@ body.world-page { overflow: hidden; }
 
 /* Launch-commands modal */
 .launch-modal { max-width: 720px; }
+.launch-modal .modal-actions .hdr-btn { margin-left: 0; }
 .launch-sub { font-size: 12.5px; color: var(--muted); margin: 4px 0 8px; line-height: 1.5; }
 .launch-sub code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
 .launch-list { display: flex; flex-direction: column; gap: 6px; }
@@ -1276,67 +1281,21 @@ body.world-page { overflow: hidden; }
 
 /* ---- Workflows -------------------------------------------------------- */
 .modal-input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-.wf-editor { padding: 12px 16px; display: flex; flex-direction: column; gap: 14px; }
+.wf-editor { padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; max-width: 820px; }
 .wf-actions { display: flex; align-items: center; justify-content: space-between;
-  gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  gap: 8px; flex-wrap: wrap; }
 .wf-actions-group { display: flex; align-items: center; gap: 6px; }
-.wf-title-input { font-size: 20px; font-weight: 600; width: 100%; padding: 6px 8px;
-  background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 6px; }
-.wf-title-input:focus { border-color: var(--accent); outline: none; }
-.wf-section { display: flex; align-items: center; gap: 10px; margin: 6px 0 0; font-size: 15px; }
-/* Three columns: a roster is scanned, not read top to bottom, and a stacked
-   list of six-row prompt textareas buries the later stages below the fold. */
-.wf-agents, .wf-stages {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px; align-items: start;
-}
-.wf-agents > .empty, .wf-stages > .empty { grid-column: 1 / -1; padding: 24px; }
-/* min-width:0 — a grid track floors at its content's min size, so a long
-   placeholder in a full-width input would otherwise push the column wider
-   than its 1fr share and break the row. */
-.wf-agent, .wf-stage { display: flex; flex-direction: column; gap: 8px;
-  padding: 10px 12px; min-width: 0; }
-@media (max-width: 1400px) {
-  .wf-agents, .wf-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-@media (max-width: 900px) {
-  .wf-agents, .wf-stages { grid-template-columns: minmax(0, 1fr); }
-}
-.wf-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.wf-agent-name { flex: 1 1 auto; max-width: 340px; }
-.wf-input { padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border);
-  background: var(--bg); color: var(--text); font: inherit; }
-.wf-input.wide { width: 100%; }
-.wf-input.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
-/* Goal and exit criteria run to a few sentences, so they get a resizable box
-   instead of a one-line field that hides everything past the first clause. */
-.wf-text { resize: vertical; min-height: 56px; line-height: 1.4; }
-.wf-picks { display: flex; flex-wrap: wrap; gap: 10px; }
-.wf-pick { display: flex; align-items: center; gap: 4px; font-size: 13px; }
-.wf-pick input { accent-color: var(--accent); }
-/* A stage card is a third of the row wide and the roster can hold dozens, so
-   the checkbox list scrolls inside the card instead of stretching it. */
-.wf-stage .wf-picks { max-height: 150px; overflow-y: auto; align-content: start;
-  border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; background: var(--bg); }
-.wf-pick-head { font-size: 12px; }
-/* Save carries the change until it is pressed: preview reads the form, the
-   send path reads the store, and this is the difference between them. */
+.wf-agent-note { font-size: 13px; line-height: 1.5; display: flex; align-items: center;
+  gap: 8px; flex-wrap: wrap; }
+.wf-agent-note:empty { display: none; }
+/* Save carries unsaved changes until it is pressed. */
 .hdr-btn.attn { border-color: var(--tool); box-shadow: 0 0 0 1px var(--tool) inset; }
-/* The summary is a flex row, which eats the default disclosure marker — so the
-   arrow is drawn as a flex item of its own. */
-.wf-roster > summary { cursor: pointer; list-style: none; }
-.wf-roster > summary::-webkit-details-marker { display: none; }
-.wf-roster > summary::before { content: "\25B8"; color: var(--muted); }
-.wf-roster[open] > summary::before { content: "\25BE"; }
-.wf-roster[open] > summary { margin-bottom: 8px; }
-/* The roster is read-only, so a card carries no controls — an agent in use by
-   some stage is tinted instead, which is the only state it can be in. */
-.wf-agent.on { border-color: rgba(188,140,255,.55); }
-.wf-agent-desc { font-size: 12px; color: var(--muted); line-height: 1.45;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.wf-roster-note { font-size: 12px; font-weight: 400; }
 .wf-warn { color: var(--tool); border-color: rgba(224,163,74,.5); }
-/* An id with no file behind it: loud enough to fix, not loud enough to block. */
+.wf-call { border-color: rgba(224,163,74,.6); }
+.wf-call .wf-send-text { min-height: 120px; max-height: 50vh; }
+.wf-call-log { font-size: 12px; margin: 4px 0; }
+.wf-call-log:empty { display: none; }
+/* An id with no usable flow behind it. */
 .wf-missing { font-size: 12px; color: var(--tool); display: flex;
   align-items: center; gap: 8px; flex-wrap: wrap; }
 .wf-runs-modal { width: min(880px, 94vw); }
@@ -1349,7 +1308,7 @@ table.wf-runs tr:last-child td { border-bottom: 0; }
 .wf-live { color: var(--assistant); }
 .wf-send-modal { width: min(820px, 94vw); }
 .wf-send-note { font-size: 12px; margin-bottom: 6px; }
-/* Tall enough that a whole composed stage is visible without scrolling on a
+/* Tall enough that a whole composed prompt is visible without scrolling on a
    normal screen — the point of the editor is to read before sending. */
 .wf-send-text { width: 100%; min-height: 45vh; resize: vertical; padding: 8px 10px;
   border: 1px solid var(--border); border-radius: 6px; background: var(--bg);
@@ -1378,9 +1337,8 @@ table.wf-runs tr:last-child td { border-bottom: 0; }
                   border: 1px solid var(--border); border-radius: 8px;
                   background: var(--bg); }
 
-/* Assign-a-workflow picker: pick one from the dropdown, then confirm. The
-   shape of the chosen blueprint (stages, agents) sits under it, so the operator
-   sees what they are about to bind without leaving the modal. */
+/* Assign-a-workflow picker: pick one from the dropdown, then confirm. Its agent
+   sits under it, so the operator sees what they are about to bind. */
 .wf-assign-modal { min-width: min(520px, 90vw); }
 .wf-assign-row { display: flex; align-items: center; gap: 10px; margin: 10px 0 6px; }
 .wf-assign-row label { font-size: 12px; flex: 0 0 auto; }
@@ -1483,8 +1441,7 @@ table.wf-runs tr:last-child td { border-bottom: 0; }
 .cost-badge.unpriced { color: var(--muted); border-color: var(--border); }
 .cost-badge.over { color: #f85149; border-color: rgba(248,81,73,.45);
   background: rgba(248,81,73,.12); }
-.budget-btn { font-variant-numeric: tabular-nums; }
-.budget-btn.over { color: #f85149; border-color: rgba(248,81,73,.45); }
+.budget-btn.over, .token-grid div.over { color: #f85149; border-color: rgba(248,81,73,.45); }
 
 .cost-summary { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 2px 16px; }
 .cost-stat { flex: 1 1 160px; background: var(--panel); border: 1px solid var(--border);

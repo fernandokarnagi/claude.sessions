@@ -34,6 +34,8 @@ import urllib.request
 import uuid
 from typing import Optional
 
+from . import sdkio
+
 CLAUDE_BIN = shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")
 READY_MARKER = "? for shortcuts"   # REPL idle-input footer (see runclaude_base.sh)
 
@@ -125,17 +127,18 @@ def _strip(s: str) -> str:
 
 
 def tmux_sessions() -> set[str]:
-    """Names of all live tmux sessions (== Claude session ids for ours)."""
+    """Ids of all live sessions: tmux names, plus the SDK's (see sdkio)."""
+    sdk = set(sdkio.state())
     try:
         out = subprocess.run(
             ["tmux", "list-sessions", "-F", "#{session_name}"],
             capture_output=True, text=True, timeout=5,
         )
     except (FileNotFoundError, subprocess.SubprocessError):
-        return set()
+        return sdk
     if out.returncode != 0:
-        return set()
-    return {ln.strip() for ln in out.stdout.splitlines() if ln.strip()}
+        return sdk
+    return sdk | {ln.strip() for ln in out.stdout.splitlines() if ln.strip()}
 
 
 def pane_cwd(session_id: str) -> Optional[str]:
@@ -168,6 +171,8 @@ def capture_pane(session_id: str, history: int = 0) -> Optional[str]:
     last frame. history=0 (default) is the visible screen only — what the
     gate/spinner/status detectors want.
     """
+    if sdkio.has(session_id):
+        return ""                         # live, but there is no screen to read
     cmd = ["tmux", "capture-pane", "-p", "-t", session_id]
     if history:
         cmd[2:2] = ["-S", f"-{int(history)}"]
@@ -335,6 +340,8 @@ def _extract_context(lines: list[str], q_idx: int, max_lines: int = 40) -> str:
 
 def pending(session_id: str) -> Optional[dict]:
     """The pending approval prompt for a live session, or None."""
+    if sdkio.has(session_id):
+        return sdkio.state()[session_id]["prompt"]
     screen = capture_pane(session_id)
     if screen is None:
         return None
@@ -440,6 +447,11 @@ def _scan_live_panes(ttl: float = 1.0) -> tuple[set[str], dict[str, str]]:
         # stale one won't linger in scrollback.
         if _SPINNER_RE.search(screen):
             working.add(sid)
+    for sid, st in sdkio.state().items():
+        if st["working"]:
+            working.add(sid)
+        if st["error"]:
+            errors[sid] = st["error"]
     _WORK_CACHE["at"] = now
     _WORK_CACHE["ids"] = working
     _WORK_CACHE["errors"] = errors
@@ -518,13 +530,14 @@ def _composer_has_text(session_id: str) -> bool:
     The pasted-message counterpart to _input_pending: after a bracketed paste
     the REPL shows a "[Pasted text +N lines]" placeholder instead of the text,
     so there is no snippet to look for. What still holds is that a submitted
-    composer is empty.
+    composer is empty. Claude Code fills an empty composer with a dim suggestion
+    of the next message; nobody typed that, so dim text does not count.
     """
-    screen = capture_pane(session_id, history=0)
+    screen = capture_pane_ansi(session_id)
     if not screen:
         return False
     for line in screen.splitlines()[-8:]:
-        stripped = _strip(line)
+        stripped = _strip(_SGR_RE.sub("", _DIM_RE.sub("", line)))
         if stripped.startswith(("❯", ">")) and stripped[1:].strip():
             return True
     return False
@@ -532,48 +545,6 @@ def _composer_has_text(session_id: str) -> bool:
 
 def has_session(session_id: str) -> bool:
     return capture_pane(session_id) is not None
-
-
-def spawn(session_id: str, cwd: Optional[str], ready_timeout: int = 60) -> dict:
-    """Start a live tmux session that resumes this Claude session.
-
-    Mirrors ccoe/runclaude_base.sh: a detached tmux session named == the Claude
-    id, rooted at the project cwd, running `claude --resume <id>`. The session's
-    own model/settings are restored by --resume. Inherits the dashboard's env
-    (so e.g. ANTHROPIC_BASE_URL for non-default backends carries through).
-
-    Returns {ok, has_tmux} (ok False with `error` on failure).
-    """
-    if has_session(session_id):
-        return {"ok": True, "has_tmux": True, "already": True}
-    if not cwd or not os.path.isdir(cwd):
-        return {"ok": False, "error": f"project dir not found: {cwd}"}
-    try:
-        r = subprocess.run(
-            ["tmux", "new-session", "-d", "-s", session_id, "-c", cwd],
-            capture_output=True, text=True, timeout=10)
-        if r.returncode != 0:
-            return {"ok": False, "error": r.stderr.strip() or "tmux new-session failed"}
-        time.sleep(1.0)   # let the shell prompt settle before send-keys
-        # cd explicitly: `-c cwd` only sets the shell's *initial* dir; a login
-        # profile can cd away before claude launches, which would resume the
-        # session in the wrong project (wrong .claude settings/model default).
-        _send_keys(session_id, "-l", "--",
-                   f"cd {shlex.quote(cwd)} && {shlex.quote(CLAUDE_BIN)} --resume {session_id}")
-        _send_keys(session_id, "Enter")
-    except (FileNotFoundError, subprocess.SubprocessError) as e:
-        return {"ok": False, "error": str(e)}
-
-    # Wait for the REPL to come up (idle-input footer marker).
-    waited = 0.0
-    while waited < ready_timeout:
-        screen = capture_pane(session_id) or ""
-        if READY_MARKER in screen or parse_prompt(screen):
-            return {"ok": True, "has_tmux": True}
-        time.sleep(1.0)
-        waited += 1.0
-    # Session exists but didn't show the marker in time — still usable.
-    return {"ok": True, "has_tmux": True, "ready": False}
 
 
 def dispatch(cwd: str, prompt: str, model: str = "opus",
@@ -652,6 +623,8 @@ def say(session_id: str, text: str, tries: int = 4) -> dict:
     """
     if not text.strip():
         return {"ok": False, "error": "empty message"}
+    if sdkio.has(session_id):
+        return sdkio.say(session_id, text)
     if capture_pane(session_id) is None:
         return {"ok": False, "error": "no live tmux session"}
     multiline = "\n" in text.strip()
@@ -777,6 +750,8 @@ def _capture_usage(session_id: str, header_re, timeout: float) -> dict:
 
 def usage(session_id: str, timeout: float = 10.0) -> dict:
     """Claude Code's /usage cost & limits panel."""
+    if sdkio.has(session_id):
+        return sdkio.usage(session_id)
     return _capture_usage(session_id, re.compile(
         r"Total cost|Current session|Current week|Usage by model|Manage subscription"), timeout)
 
@@ -1137,6 +1112,8 @@ def capture_pane_ansi(session_id: str) -> Optional[str]:
 
 def opencode_working(session_id: str) -> bool:
     """True when the live opencode REPL is mid-turn, read from its footer."""
+    if sdkio.has(session_id):
+        return sdkio.state()[session_id]["working"]
     screen = capture_pane(session_id, history=0)
     if not screen:
         return False
@@ -1305,6 +1282,7 @@ _OPENCODE_REVIEW_MAX = 12
 _OPENCODE_BG_RE = re.compile(r"\x1b\[[0-9;]*?(48;(?:2;\d+;\d+;\d+|5;\d+))")
 # Colour runs have to come off before a -e capture's rows can be matched as text.
 _SGR_RE = re.compile(r"\x1b\[[0-9;]*m")
+_DIM_RE = re.compile(r"\x1b\[(?:0;)?2m[^\x1b]*")
 
 
 def _opencode_ask_rows(lines: list[str], foot: int) -> list[tuple[int, int, str]]:
@@ -1500,6 +1478,8 @@ def _opencode_ask_answer(session_id: str, ask: dict, choice: int,
 
 def opencode_pending(session_id: str) -> Optional[dict]:
     """The pending opencode permission gate for a live session, or None."""
+    if sdkio.has(session_id):
+        return sdkio.state()[session_id]["prompt"]
     screen = capture_pane(session_id, history=0)
     if screen is None:
         return None
@@ -1602,6 +1582,8 @@ def opencode_answer(session_id: str, choice: int, text: Optional[str] = None,
     and the Review page that closes it, where option 1 sends the answers and
     option 2 dismisses the question.
     """
+    if sdkio.has(session_id):
+        return sdkio.answer(session_id, [choice], text or "")
     gate = opencode_pending(session_id)
     if gate is None:
         return {"ok": False, "error": "no opencode permission gate on screen"}
@@ -1637,6 +1619,8 @@ def opencode_answer_multi(session_id: str, nums: list[int],
     Enter if that tab is the closing Review page; if it is another question
     instead, it leaves it standing for the board to show.
     """
+    if sdkio.has(session_id):
+        return sdkio.answer(session_id, nums)
     ask = opencode_pending(session_id)
     if ask is None:
         return {"ok": False, "error": "no opencode question on screen"}
@@ -1682,6 +1666,34 @@ def _opencode_input_pending(session_id: str, snippet: str) -> bool:
     return any(key in l for l in screen.splitlines()[-8:])
 
 
+def parse_opencode_composer(screen: str) -> str:
+    """What sits unsent in opencode's composer, "" when it is empty.
+
+    The composer is the last "┃" block, closed by a "╹" line. Its bottom row
+    names the agent and model, and an empty one can show a placeholder. A wide
+    pane has a sidebar on the same rows, so read only as far as the "╹▀▀" line.
+    """
+    raw = screen.splitlines()
+    end = next((i for i in range(len(raw) - 1, -1, -1)
+                if _strip(raw[i]).startswith("╹")), None)
+    if end is None:
+        return ""
+    width = max(raw[end].rfind("▀"), raw[end].rfind("╹")) + 1
+    lines = [_strip(l[:width] if width > 1 else l) for l in raw]
+    rows = []
+    for l in reversed(lines[:end]):
+        if not l.startswith("┃"):
+            break
+        if l.strip("┃ "):
+            rows.append(l.strip("┃ "))
+    text = "\n".join(reversed(rows[1:]))
+    return "" if text.startswith("Ask anything") else text
+
+
+def opencode_composer_has_text(session_id: str) -> bool:
+    return bool(parse_opencode_composer(capture_pane(session_id, history=0) or ""))
+
+
 def opencode_say(session_id: str, text: str, tries: int = 4) -> dict:
     """Type `text` into a live opencode REPL and submit it.
 
@@ -1692,15 +1704,24 @@ def opencode_say(session_id: str, text: str, tries: int = 4) -> dict:
     """
     if not text.strip():
         return {"ok": False, "error": "empty message"}
+    if sdkio.has(session_id):
+        return sdkio.say(session_id, text)
     if capture_pane(session_id) is None:
         return {"ok": False, "error": "no live tmux session"}
-    _send_keys(session_id, "-l", "--", text)
+    # Raw newlines submit a multi-line message in pieces (see _paste). A paste
+    # shows as "[Pasted ~N lines]", so look for any text left, not for a snippet.
+    multi = "\n" in text
+    if multi:
+        _paste(session_id, text)
+    else:
+        _send_keys(session_id, "-l", "--", text)
     time.sleep(0.5)                       # let the editor ingest the paste
     for attempt in range(1, tries + 1):
         _send_keys(session_id, "Enter")
         time.sleep(0.6)
-        if opencode_working(session_id) \
-                or not _opencode_input_pending(session_id, text):
+        pending = (opencode_composer_has_text(session_id) if multi
+                   else _opencode_input_pending(session_id, text))
+        if opencode_working(session_id) or not pending:
             return {"ok": True, "attempts": attempt}
         time.sleep(0.4)
     return {"ok": True, "attempts": tries, "warning": "submit unconfirmed"}
@@ -1749,6 +1770,8 @@ def opencode_compact(session_id: str, timeout: float = 90.0) -> dict:
     learns whether compaction ran rather than just that a key was sent.
     Returns {ok, before, after}.
     """
+    if sdkio.has(session_id):
+        return sdkio.say(session_id, "/compact")
     if capture_pane(session_id) is None:
         return {"ok": False, "error": "no live tmux session"}
 
@@ -1787,6 +1810,8 @@ def agy_answer(session_id: str, action: str) -> dict:
 def interrupt(session_id: str) -> dict:
     """Stop the current turn by sending Escape to the live REPL (Claude Code
     interrupts generation / a running tool on Esc). No-op error if nothing live."""
+    if sdkio.has(session_id):
+        return sdkio.interrupt(session_id)
     if capture_pane(session_id) is None:
         return {"ok": False, "error": "no live tmux session"}
     _send_keys(session_id, "Escape")
@@ -1837,6 +1862,8 @@ def answer(session_id: str, choice: int, text: str = "",
     handled and never tried again. So wait for the gate to actually go (or be
     replaced) and report honestly if it doesn't. `verify=0` skips the wait.
     """
+    if sdkio.has(session_id):
+        return sdkio.answer(session_id, [choice], text)
     screen = capture_pane(session_id)
     if screen is None:
         return {"ok": False, "error": "no live tmux session"}
@@ -1903,6 +1930,8 @@ def answer_multi(session_id: str, nums: list[int], timeout: float = 8.0) -> dict
     Submit line opens a "Ready to submit your answers?" confirm menu whose
     option 1 commits. Verified against a live widget.
     """
+    if sdkio.has(session_id):
+        return sdkio.answer(session_id, nums)
     screen = capture_pane(session_id, history=0)
     if screen is None:
         return {"ok": False, "error": "no live tmux session"}
@@ -1947,6 +1976,8 @@ def kill(session_id: str) -> dict:
 
     No-op success if nothing is live. Returns {ok} (ok False with `error`).
     """
+    if sdkio.has(session_id):
+        return sdkio.kill(session_id)
     if capture_pane(session_id) is None:
         return {"ok": True, "already": True}
     try:
@@ -1967,6 +1998,8 @@ def compact(session_id: str, instructions: str = "") -> dict:
     e.g. "keep the auth refactor details") and submits it. Drives the live
     tmux session, same as say(). No-op error if nothing is live.
     """
+    if sdkio.has(session_id):
+        return sdkio.say(session_id, f"/compact {instructions}".strip())
     if capture_pane(session_id) is None:
         return {"ok": False, "error": "no live tmux session"}
     cmd = "/compact"
@@ -2013,6 +2046,8 @@ def reset(session_id: str, transcript_dir: Optional[str],
     already sent means we lost track of the new id; say so plainly, because the
     old conversation is gone either way and nothing will bring it back.
     """
+    if sdkio.has(session_id):
+        return sdkio.reset(session_id)
     if capture_pane(session_id) is None:
         return {"ok": False, "error": "no live tmux session"}
     if not transcript_dir or not os.path.isdir(transcript_dir):
@@ -2207,6 +2242,8 @@ def opencode_reset(session_id: str, cwd: Optional[str], model: Optional[str],
 
     Returns {ok, session_id (the new one), old_id}.
     """
+    if sdkio.has(session_id):
+        return sdkio.reset(session_id)
     if capture_pane(session_id) is None:
         return {"ok": False, "error": "no live tmux session"}
     if not model:
@@ -2264,6 +2301,8 @@ def relay(from_id: str, to_id: str, message: str) -> dict:
         return {"ok": False, "error": "empty message"}
     if from_id == to_id:
         return {"ok": False, "error": "cannot relay a session to itself"}
+    if sdkio.has(from_id) or sdkio.has(to_id):
+        return {"ok": False, "error": "relay needs tmux on both ends; one of these is an SDK session"}
     if not os.path.isfile(SEND_MESSAGE_SH):
         return {"ok": False, "error": f"message bus script not found: {SEND_MESSAGE_SH}"}
     if capture_pane(to_id) is None:

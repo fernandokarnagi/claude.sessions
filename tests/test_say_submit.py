@@ -168,6 +168,7 @@ def paned(monkeypatch):
                 state["i"] += 1
 
         monkeypatch.setattr(tmuxio, "capture_pane", fake_capture)
+        monkeypatch.setattr(tmuxio, "capture_pane_ansi", fake_capture)
         monkeypatch.setattr(tmuxio, "_send_keys", fake_send)
         monkeypatch.setattr(tmuxio, "_paste",
                             lambda sid, text: calls["pasted"].append(text))

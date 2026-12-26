@@ -22,7 +22,7 @@ The local control plane for a fleet of coding-agent sessions (Claude Code, Antig
 ## Features
 - [[features/mailbox]]: per-session M365 mail (pull, match, flags, Discuss)
 - [[features/bqr]]: link a session to a Presales.AI bid
-- [[features/workflows]]: multi-agent blueprints
+- [[features/workflows]]: one workflow, one n8n agent
 - [[features/cost-and-search]]: spend caps and full-text search
 - [[features/push-and-resume]]: SSE change feed and auto "continue" after API drops
 

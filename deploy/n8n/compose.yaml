@@ -1,0 +1,19 @@
+# n8n for Agent OS workflows. Loopback only. Use ./start.sh and ./stop.sh.
+name: agentos-n8n
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.50.20
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5678:5678"
+    env_file: .env          # N8N_ENCRYPTION_KEY; losing it loses saved credentials
+    environment:
+      GENERIC_TIMEZONE: Asia/Singapore
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"   # hours
+    volumes:
+      - n8n_data:/home/node/.n8n
+volumes:
+  n8n_data:

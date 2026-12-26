@@ -1,5 +1,5 @@
 """
-Binding a workflow to a session over HTTP, and sending a stage into it.
+Binding a workflow to a session over HTTP, and sending it.
 
 The send path is monkeypatched at tmuxio.say: no REPL is started and no
 tokens are spent. What is checked is that the composed prompt is what
@@ -18,11 +18,6 @@ from server.app import app
 
 SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 
-STAGES = [
-    {"name": "Build", "mode": "solo", "agent_ids": ["Builder"], "goal": "ship"},
-    {"name": "Review", "mode": "solo", "agent_ids": ["Builder"], "goal": "check"},
-]
-
 
 @pytest.fixture(autouse=True)
 def scratch(tmp_path, monkeypatch):
@@ -40,7 +35,7 @@ def client():
 @pytest.fixture
 def wid():
     w = workflows.create_workflow("Feature delivery")["id"]
-    workflows.update_workflow(w, stages=STAGES)
+    workflows.update_workflow(w, agent_id="Builder")
     return w
 
 
@@ -57,20 +52,27 @@ def test_unbound_session(client):
     assert r.status_code == 200 and r.json() == {"bound": False}
 
 
-def test_assign_returns_the_composed_stage(client, wid):
+def test_assign_returns_the_composed_prompt(client, wid):
     r = client.post(f"/api/sessions/{SID}/workflow", json={"workflow_id": wid})
     assert r.status_code == 200
     body = r.json()
     assert body["bound"] is True
-    assert body["stage_index"] == 0 and body["stage_count"] == 2
-    assert body["stage_name"] == "Build"
-    assert "Coordination: solo. Builder runs this stage alone." in body["prompt"]
-    assert body["sent"] is False
+    assert (body["agent_id"], body["agent_name"]) == ("Builder", "Builder")
+    assert "Use the n8n agent Builder — Write the code" in body["prompt"]
+    assert body["send_blocked"] == "" and body["run_count"] == 0
 
 
 def test_assign_unknown_workflow_is_404(client):
     r = client.post(f"/api/sessions/{SID}/workflow", json={"workflow_id": "deadbeef0000"})
     assert r.status_code == 404
+
+
+@pytest.mark.parametrize("agent_id", ["", "n8n:unpublished"])
+def test_only_a_published_agent_can_be_assigned(client, wid, agent_id):
+    workflows.update_workflow(wid, agent_id=agent_id)
+    r = client.post(f"/api/sessions/{SID}/workflow", json={"workflow_id": wid})
+    assert r.status_code == 409 and r.json()["detail"]
+    assert workflows.get_binding(SID) is None
 
 
 def test_assign_unknown_session_is_404(client, wid):
@@ -85,9 +87,9 @@ def test_send_types_the_composed_prompt(client, wid, sent):
     assert len(sent) == 1
     to, text = sent[0]
     assert to == SID
-    assert "## Stage: Build" in text
+    assert "# Workflow: Feature delivery" in text
     # Sending is recorded, so the button can offer a re-send next time.
-    assert client.get(f"/api/sessions/{SID}/workflow").json()["sent"] is True
+    assert client.get(f"/api/sessions/{SID}/workflow").json()["run_count"] == 1
 
 
 def test_send_with_no_live_pane_is_409(client, wid, monkeypatch):
@@ -102,45 +104,6 @@ def test_send_without_a_binding_is_409(client, sent):
     r = client.post(f"/api/sessions/{SID}/workflow/send")
     assert r.status_code == 409
     assert sent == []
-
-
-def test_advance_and_clamp(client, wid):
-    client.post(f"/api/sessions/{SID}/workflow", json={"workflow_id": wid})
-    # The lower clamp: a negative delta from stage 0 must not go negative.
-    r = client.post(f"/api/sessions/{SID}/workflow/advance", json={"delta": -1})
-    assert r.json()["stage_index"] == 0
-    r = client.post(f"/api/sessions/{SID}/workflow/advance", json={"delta": 1})
-    assert r.json()["stage_index"] == 1 and r.json()["stage_name"] == "Review"
-    r = client.post(f"/api/sessions/{SID}/workflow/advance", json={"delta": 1})
-    assert r.json()["stage_index"] == 1
-    # The freshly-advanced stage has not been sent yet.
-    assert r.json()["sent"] is False
-
-
-def test_advance_without_a_binding_is_404(client):
-    r = client.post(f"/api/sessions/{SID}/workflow/advance", json={"delta": 1})
-    assert r.status_code == 404
-
-
-def test_binding_view_survives_a_shrink_between_reads(client, wid, monkeypatch):
-    """_binding_view reads the binding and the workflow as two separate
-    locked calls (get_binding, then get_workflow). A concurrent PUT that
-    shrinks the workflow in between used to raise IndexError -> 500. Drive
-    it through the store functions: hand back a stage_index that no longer
-    fits the workflow the second read actually returns, the way a real
-    shrink landing in the gap would."""
-    client.post(f"/api/sessions/{SID}/workflow", json={"workflow_id": wid})
-    stale = dict(workflows.get_binding(SID))
-    stale["stage_index"] = 99
-    monkeypatch.setattr(workflows, "get_binding", lambda sid: stale)
-
-    view = app_module._binding_view(SID)
-
-    assert view["bound"] is True
-    assert view["stage_id"] == "s2"
-    # the whole view describes one stage, index included
-    assert view["stage_index"] == 1
-    assert "## Stage: Review" in view["prompt"]
 
 
 def test_unassign(client, wid):

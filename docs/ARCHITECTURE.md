@@ -184,7 +184,11 @@ graphify path "AttnRail" "WatchCols"
 
 **State modules — `overrides.py`, `attention.py`, `descriptions.py`, `tasks.py`, `projects.py`, `archives.py`, `summaries.py`.** One concern each, one gitignored JSON file each, same load/lock/atomic-save shape. Read one and you have read them all. `tasks.py` and `projects.py` are the largest because they carry real domain structure.
 
-**`server/workflows.py`** — blueprint store: agent rosters, stages, stage→prompt composition, and per-session bindings. Same load/lock/atomic-save shape as the other state modules, gitignored to `.workflows.json`. `app.py` depends on it the way it depends on `projects.py`: CRUD plus YAML import/export for the blueprint, and a thin per-session bind/send/advance surface over the binding. Nothing here spawns a session or drives tmux directly — sending a stage composes a prompt and hands it to `tmuxio.say`.
+**`server/workflows.py`** — workflow store: a name, one n8n agent id and optional instructions, plus prompt composition, per-session bindings and run logs. Same load/lock/atomic-save shape as the other state modules, gitignored to `.workflows.json`. `app.py` depends on it the way it depends on `projects.py`: CRUD plus YAML import/export, and a thin per-session bind/send surface over the binding. Nothing here spawns a session or drives tmux directly — sending a workflow composes a prompt, and `app.py` types it with the method that fits the session type. Agent ids resolve through `n8n.py`.
+
+**`server/n8n.py`** — the only client of n8n. Lists published flows tagged `agent-os`, checks each against the agent contract, and calls their webhooks. Localhost only, no proxy. Settings live in the gitignored `.n8n.json`.
+
+**`server/n8n_calls.py`** — agent calls and their states, in the gitignored `.n8n_calls.json`. A session can only create a pending call; the operator approves it in the UI. A loop expires old calls and types one finish notice into an idle session. Calls belong to a run id, so they survive `/clear`. `scripts/n8n-agent` is the session's side of this API.
 
 **`server/summarizer.py`** — generates the "what's expected from you" paragraph via `claude --print` in an isolated cwd, deleting its throwaway transcript so it never shows up in listings. Lazy and cached per waiting episode; spends model quota.
 

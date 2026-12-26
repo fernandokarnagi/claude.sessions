@@ -1,7 +1,5 @@
 """
-Bindings — one workflow pinned to one session, plus a stage pointer.
-
-The operator drives the pointer by hand; nothing here advances on its own.
+Bindings — one workflow pinned to one session, with the log of what was sent.
 """
 
 import pytest
@@ -11,11 +9,10 @@ from server import workflows
 SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 OTHER = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 
-STAGES = [
-    {"name": "One", "mode": "solo", "agent_ids": ["Builder"]},
-    {"name": "Two", "mode": "solo", "agent_ids": ["Builder"]},
-    {"name": "Three", "mode": "solo", "agent_ids": ["Builder"]},
-]
+
+def run(sid):
+    return workflows.start_run(sid, run_id="r1", agent_id="Builder", agent_name="Builder",
+                               model="m", chars=1, edited=False)
 
 
 @pytest.fixture(autouse=True)
@@ -25,18 +22,14 @@ def scratch(tmp_path, monkeypatch):
 
 @pytest.fixture
 def wid():
-    w = workflows.create_workflow("Feature delivery")["id"]
-    workflows.update_workflow(w, stages=STAGES)
-    return w
+    return workflows.create_workflow("Feature delivery")["id"]
 
 
-def test_bind_starts_at_stage_zero(wid):
+def test_bind_starts_with_no_runs(wid):
     b = workflows.bind(SID, wid)
     assert b["workflow_id"] == wid
     assert b["title"] == "Feature delivery"
-    assert b["stage_index"] == 0
-    assert b["stage_count"] == 3
-    assert b["sent"] == []
+    assert b["run_count"] == 0
     assert workflows.get_binding(SID) == b
 
 
@@ -47,30 +40,10 @@ def test_bind_unknown_workflow(wid):
 def test_rebinding_replaces_and_resets(wid):
     other = workflows.create_workflow("Other")["id"]
     workflows.bind(SID, wid)
-    workflows.advance(SID, 1)
+    run(SID)
     b = workflows.bind(SID, other)
     assert b["workflow_id"] == other
-    assert b["stage_index"] == 0
-
-
-def test_advance_and_clamp(wid):
-    workflows.bind(SID, wid)
-    assert workflows.advance(SID, 1)["stage_index"] == 1
-    assert workflows.advance(SID, 1)["stage_index"] == 2
-    assert workflows.advance(SID, 1)["stage_index"] == 2       # clamped at the end
-    assert workflows.advance(SID, -1)["stage_index"] == 1
-    assert workflows.advance(SID, -5)["stage_index"] == 0      # clamped at the start
-
-
-def test_advance_without_a_binding():
-    assert workflows.advance(SID, 1) is None
-
-
-def test_mark_sent_is_idempotent(wid):
-    workflows.bind(SID, wid)
-    workflows.mark_sent(SID, "s1")
-    workflows.mark_sent(SID, "s1")
-    assert workflows.get_binding(SID)["sent"] == ["s1"]
+    assert b["run_count"] == 0
 
 
 def test_unbind(wid):
@@ -86,32 +59,21 @@ def test_deleting_the_workflow_drops_the_binding(wid):
     assert workflows.get_binding(SID) is None
 
 
-def test_binding_survives_stages_shrinking(wid):
-    """Editing a workflow down to fewer stages must not leave a binding
-    pointing past the end — the pointer is clamped on read."""
-    workflows.bind(SID, wid)
-    workflows.advance(SID, 2)
-    workflows.update_workflow(wid, stages=[STAGES[0]])
-    b = workflows.get_binding(SID)
-    assert b["stage_index"] == 0 and b["stage_count"] == 1
-
-
 def test_bindings_by_session_is_one_read(wid):
     workflows.bind(SID, wid)
     workflows.bind(OTHER, wid)
-    workflows.advance(OTHER, 1)
+    run(OTHER)
     rows = workflows.bindings_by_session()
     assert rows[SID]["title"] == "Feature delivery"
-    assert rows[SID]["stage_name"] == "One"
-    assert rows[OTHER]["stage_name"] == "Two"
+    assert (rows[SID]["run_count"], rows[OTHER]["run_count"]) == (0, 1)
 
 
 def test_rekey_moves_the_binding(wid):
     workflows.bind(SID, wid)
-    workflows.advance(SID, 1)
+    run(SID)
     workflows.rekey(SID, OTHER)
     assert workflows.get_binding(SID) is None
-    assert workflows.get_binding(OTHER)["stage_index"] == 1
+    assert workflows.get_binding(OTHER)["run_count"] == 1
 
 
 def test_rekey_noop_cases(wid):

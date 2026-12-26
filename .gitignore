@@ -62,3 +62,12 @@ graphify-out/
 # M365 config (client/tenant ids) and Mailbox matches. Bodies are never stored.
 server/.m365.json
 server/.emails.json
+
+# n8n: encryption key, API key + webhook secret, and logged agent calls.
+deploy/n8n/.env
+server/.n8n.json
+server/.n8n_calls.json
+
+# Local only: screenshot with customer details, workflow backups
+bqr-send.png
+server/.workflows.json.bak*

@@ -1,0 +1,763 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>n8n
+agents for Workflows: design and tech spec</title><style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#1f2328;--mut:#59636e;--line:#d1d9e0;--soft:#f6f8fa;--acc:#0b5cad}
+@media(prefers-color-scheme:dark){:root{--bg:#14171b;--fg:#e4e7ea;--mut:#9aa4ae;--line:#343b43;--soft:#1e2329;--acc:#79b8ff}}
+*{box-sizing:border-box}html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 -apple-system,system-ui,sans-serif;display:grid;grid-template-columns:270px minmax(0,860px);gap:48px;max-width:1240px;padding:0 24px}
+nav{position:sticky;top:0;height:100vh;overflow:auto;padding:28px 0;font-size:14px;line-height:1.4}
+nav ul{list-style:none;padding-left:0;margin:0}nav ul ul{padding-left:12px}nav li{margin:7px 0}nav a{color:var(--mut);text-decoration:none}nav a:hover{color:var(--acc)}
+main{padding:28px 0 80px}a{color:var(--acc)}
+h1{font-size:28px;line-height:1.25;margin:48px 0 8px;border-bottom:1px solid var(--line);padding-bottom:8px}h1.title{font-size:32px;margin-top:0}
+h2{font-size:22px;margin:40px 0 10px}h3{font-size:17px;margin:26px 0 8px}li{margin:4px 0}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:15px}th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:var(--soft)}
+code{background:var(--soft);padding:1px 5px;border-radius:4px;font:.88em ui-monospace,Menlo,monospace}pre{background:var(--soft);border:1px solid var(--line);border-radius:6px;padding:14px;overflow:auto}pre code{padding:0;background:none}
+figure{margin:18px 0;overflow-x:auto}svg{width:100%;min-width:680px}.life{stroke:var(--line)}.box{fill:var(--soft);stroke:var(--mut)}.msg{stroke:var(--acc);stroke-width:1.5;fill:none}.ah{fill:var(--acc)}
+svg text{fill:var(--fg);font-size:13px;text-anchor:middle}.who{font-weight:600}.lab{paint-order:stroke;stroke:var(--bg);stroke-width:5px}
+@media(max-width:900px){body{display:block;padding:0 16px}nav{position:static;height:auto}}
+@media print{nav{display:none}body{display:block}}
+</style></head><body><nav aria-label="Contents"><ul>
+<li><a href="#part-1-design" id="toc-part-1-design">Part 1: Design</a>
+<ul>
+<li><a href="#1-goal" id="toc-1-goal">1. Goal</a></li>
+<li><a href="#2-scope" id="toc-2-scope">2. Scope</a></li>
+<li><a href="#3-who-does-what" id="toc-3-who-does-what">3. Who does
+what</a></li>
+<li><a href="#4-how-a-workflow-runs" id="toc-4-how-a-workflow-runs">4.
+How a workflow runs</a></li>
+<li><a href="#5-what-a-workflow-holds"
+id="toc-5-what-a-workflow-holds">5. What a workflow holds</a></li>
+<li><a href="#6-what-the-operator-sees"
+id="toc-6-what-the-operator-sees">6. What the operator sees</a></li>
+<li><a href="#7-existing-workflows" id="toc-7-existing-workflows">7.
+Existing workflows</a></li>
+</ul></li>
+<li><a href="#part-2-tech-spec" id="toc-part-2-tech-spec">Part 2: Tech
+spec</a>
+<ul>
+<li><a href="#8-n8n-installation" id="toc-8-n8n-installation">8. n8n
+installation</a></li>
+<li><a href="#9-agent-contract" id="toc-9-agent-contract">9. Agent
+contract</a></li>
+<li><a href="#10-components" id="toc-10-components">10.
+Components</a></li>
+<li><a href="#11-api-and-command" id="toc-11-api-and-command">11. API
+and command</a></li>
+<li><a href="#12-call-states" id="toc-12-call-states">12. Call
+states</a></li>
+<li><a href="#13-security" id="toc-13-security">13. Security</a></li>
+<li><a href="#14-tests" id="toc-14-tests">14. Tests</a></li>
+<li><a href="#15-build-phases" id="toc-15-build-phases">15. Build
+phases</a></li>
+<li><a href="#16-decisions" id="toc-16-decisions">16. Decisions</a></li>
+<li><a href="#sources" id="toc-sources">Sources</a></li>
+</ul></li>
+</ul></nav><main><h1 class="title">n8n agents for Workflows: design and
+tech spec</h1><p>Date: 2026-12-25 Status: approved and built on
+2026-12-25. Simplified the same day: one workflow uses one n8n
+agent.</p>
+<p><strong>Change after approval</strong></p>
+<ul>
+<li>A workflow is now a name, one n8n agent and optional instructions.
+Stages, goals, exit criteria and coordination modes are gone, because
+the steps live inside the n8n flow</li>
+</ul>
+<p><strong>Changes since draft 1</strong></p>
+<ul>
+<li>Start and stop scripts for n8n (section 8)</li>
+<li>opencode support (section 11)</li>
+<li>The two existing workflows get deleted (section 7)</li>
+<li>Sessions call agents through a small script, not MCP (section
+11)</li>
+<li>Database explained (section 8)</li>
+<li>Agent model set to DeepSeek V4.1 Flash through Ollama (section
+9)</li>
+<li>New rule on what a flow can send to the cloud model (section 9)</li>
+<li>First agent set to a requirements checker, with approval on every
+call (section 16)</li>
+</ul>
+<p>Part 1 covers what changes and why. Part 2 covers how to build it.
+Section 16 lists the decisions.</p>
+<h1 id="part-1-design">Part 1: Design</h1>
+<h2 id="1-goal">1. Goal</h2>
+<p>Each workflow uses one n8n flow as its agent. A flow is a
+special-purpose AI agent that takes text in and returns text out. The
+Workflows module stops reading <code>~/.claude/agents</code>.</p>
+<p>n8n runs on the same Mac as Agent OS.</p>
+<h2 id="2-scope">2. Scope</h2>
+<p><strong>In scope</strong></p>
+<ul>
+<li>Install n8n on this Mac, with start and stop scripts.</li>
+<li>List n8n flows in the workflow editor.</li>
+<li>Let Claude Code and opencode sessions call the workflow's n8n agent,
+with the operator's approval.</li>
+<li>Log every call.</li>
+</ul>
+<p><strong>Out of scope for version 1</strong></p>
+<ul>
+<li>Creating or editing flows from Agent OS. That stays in n8n.</li>
+<li>n8n starting sessions or calling Agent OS.</li>
+<li>Chaining several agents in one workflow. That belongs in the n8n
+flow.</li>
+<li>Grok and Antigravity sessions. Agent OS blocks Send there.</li>
+</ul>
+<h2 id="3-who-does-what">3. Who does what</h2>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Job</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Agent OS</td>
+<td>Stores workflows, builds the prompt, holds the n8n keys, asks for
+approval, calls n8n, logs the result</td>
+</tr>
+<tr>
+<td>Session</td>
+<td>Does the code work. Decides what to ask the n8n agent, guided by the
+workflow's instructions</td>
+</tr>
+<tr>
+<td>n8n agent</td>
+<td>Answers one request. Sees only the input it receives, not the repo
+or the terminal</td>
+</tr>
+<tr>
+<td>Operator</td>
+<td>Picks the agent, sends the workflow, approves each call</td>
+</tr>
+</tbody>
+</table>
+<p>A workflow without an agent can be saved, but Agent OS blocks Send
+until the operator picks one.</p>
+<h2 id="4-how-a-workflow-runs">4. How a workflow runs</h2>
+<figure><svg viewBox="0 0 900 642" role="img" aria-label="Sequence of a stage run between operator, Agent OS, session and n8n"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="ah"/></marker></defs><line x1="90" x2="90" y1="42" y2="634" class="life"/><rect x="30" y="8" width="120" height="34" rx="6" class="box"/><text x="90" y="30" class="who">Operator</text><line x1="330" x2="330" y1="42" y2="634" class="life"/><rect x="270" y="8" width="120" height="34" rx="6" class="box"/><text x="330" y="30" class="who">Agent OS</text><line x1="570" x2="570" y1="42" y2="634" class="life"/><rect x="510" y="8" width="120" height="34" rx="6" class="box"/><text x="570" y="30" class="who">Session</text><line x1="810" x2="810" y1="42" y2="634" class="life"/><rect x="750" y="8" width="120" height="34" rx="6" class="box"/><text x="810" y="30" class="who">n8n</text><line x1="90" x2="330" y1="84" y2="84" class="msg" marker-end="url(#a)"/><text x="210.0" y="76" class="lab">1. Send workflow</text><line x1="330" x2="570" y1="130" y2="130" class="msg" marker-end="url(#a)"/><text x="450.0" y="122" class="lab">2. Prompt with the agent and run id</text><line x1="570" x2="330" y1="176" y2="176" class="msg" marker-end="url(#a)"/><text x="450.0" y="168" class="lab">3. n8n-agent run (run id, agent, input)</text><line x1="330" x2="570" y1="222" y2="222" class="msg" stroke-dasharray="5 4" marker-end="url(#a)"/><text x="450.0" y="214" class="lab">4. call_id, waiting for approval</text><line x1="330" x2="90" y1="268" y2="268" class="msg" marker-end="url(#a)"/><text x="210.0" y="260" class="lab">5. Approval card with the full input</text><line x1="90" x2="330" y1="314" y2="314" class="msg" marker-end="url(#a)"/><text x="210.0" y="306" class="lab">6. Approve, edit or reject</text><line x1="330" x2="810" y1="360" y2="360" class="msg" marker-end="url(#a)"/><text x="570.0" y="352" class="lab">7. POST webhook</text><line x1="810" x2="330" y1="406" y2="406" class="msg" stroke-dasharray="5 4" marker-end="url(#a)"/><text x="570.0" y="398" class="lab">8. status and output</text><line x1="330" x2="570" y1="452" y2="452" class="msg" marker-end="url(#a)"/><text x="450.0" y="444" class="lab">9. &quot;n8n calls finished. Fetch the results.&quot;</text><line x1="570" x2="330" y1="498" y2="498" class="msg" marker-end="url(#a)"/><text x="450.0" y="490" class="lab">10. n8n-agent result (call id)</text><line x1="330" x2="570" y1="544" y2="544" class="msg" stroke-dasharray="5 4" marker-end="url(#a)"/><text x="450.0" y="536" class="lab">11. Output, marked as untrusted data</text><path d="M570 582h34v18h-30" class="msg" marker-end="url(#a)"/><text x="614" y="595" class="lab" style="text-anchor:start">12. Show or use the result</text></svg></figure>
+<p><code>n8n-agent run</code> returns at once. It does not hold the
+session open while the operator decides.</p>
+<p>Agent OS types only a short, fixed notice into the terminal. The n8n
+output never arrives as if the operator had typed it.</p>
+<h2 id="5-what-a-workflow-holds">5. What a workflow holds</h2>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Use</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Name</td>
+<td>Shown in the list and on the session page</td>
+</tr>
+<tr>
+<td>n8n agent</td>
+<td>The one flow this workflow calls</td>
+</tr>
+<tr>
+<td>Instructions (optional)</td>
+<td>What the session sends to the agent, and what it does with the
+result</td>
+</tr>
+</tbody>
+</table>
+<p>When the instructions are empty, the session sends the relevant text
+and shows the result.</p>
+<h2 id="6-what-the-operator-sees">6. What the operator sees</h2>
+<p><strong>Workflow editor.</strong> Three fields: name, agent and
+optional instructions. The agent list comes from n8n. The chosen agent
+shows its description and an "Open in n8n" link. A flow that breaks the
+contract in section 9 appears greyed out with the reason.</p>
+<p><strong>Session page.</strong> The workflow panel shows an approval
+card for each pending call: agent name, full input, and Approve, Edit
+and Reject buttons. The run history shows each call's status and
+duration.</p>
+<p><strong>n8n offline.</strong> The editor shows "n8n offline" and
+keeps the saved choice. Agent OS blocks Send until n8n is back.</p>
+<h2 id="7-existing-workflows">7. Existing workflows</h2>
+<p>The owner confirmed that the two existing workflows are not in use.
+Phase 2 deletes both, along with the one session link that points to
+them. There is no YAML backup.</p>
+<p>The Workflows page then starts empty. Agent OS refuses a YAML file
+that uses stages.</p>
+<p>Agent OS does not touch the files in <code>~/.claude/agents</code>.
+Claude Code still uses them.</p>
+<h1 id="part-2-tech-spec">Part 2: Tech spec</h1>
+<h2 id="8-n8n-installation">8. n8n installation</h2>
+<p><strong>Choice: Docker.</strong> The n8n docs state that npm installs
+end with version 3.0. Docker Desktop is already running on this Mac with
+about 10 GB of memory, and port 5678 is free. Agent OS calls n8n, never
+the reverse, so the Agent OS localhost-only guard needs no change.</p>
+<p>New file <code>deploy/n8n/compose.yaml</code>:</p>
+<pre class="yaml"><code>services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.50.20
+    restart: unless-stopped
+    ports:
+      - &quot;127.0.0.1:5678:5678&quot;
+    env_file: .env
+    environment:
+      GENERIC_TIMEZONE: Asia/Singapore
+      N8N_DIAGNOSTICS_ENABLED: &quot;false&quot;
+      N8N_VERSION_NOTIFICATIONS_ENABLED: &quot;false&quot;
+      EXECUTIONS_DATA_PRUNE: &quot;true&quot;
+      EXECUTIONS_DATA_MAX_AGE: &quot;168&quot;
+    volumes:
+      - n8n_data:/home/node/.n8n
+volumes:
+  n8n_data:</code></pre>
+<ul>
+<li>The port binds to <code>127.0.0.1</code>, so other machines on the
+network cannot reach it.</li>
+<li>The version is pinned. npm lists 2.50.20 as current; phase 0
+confirms that the matching Docker tag exists.</li>
+<li><code>deploy/n8n/.env</code> holds the n8n encryption key. The file
+is gitignored with mode 600. Losing the key makes every saved n8n
+credential unreadable, so the owner keeps a copy in a password
+manager.</li>
+<li>The container mounts no host folders. n8n blocks the Execute Command
+node by default, and this setup keeps that default.</li>
+<li>n8n deletes run history after 7 days.</li>
+</ul>
+<h3 id="start-and-stop-scripts">Start and stop scripts</h3>
+<table>
+<thead>
+<tr>
+<th>Script</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>deploy/n8n/start.sh</code></td>
+<td>Checks that Docker is running and the <code>.env</code> file exists.
+Starts n8n, waits until it answers, then prints the address</td>
+</tr>
+<tr>
+<td><code>deploy/n8n/stop.sh</code></td>
+<td>Stops n8n. Flows, credentials and history stay</td>
+</tr>
+</tbody>
+</table>
+<p>Both scripts are safe to run twice. After <code>stop.sh</code>, n8n
+stays off until the next <code>start.sh</code>, even if Docker or the
+Mac restarts. If n8n was running, it comes back when Docker starts.</p>
+<h3 id="database">Database</h3>
+<p>n8n needs a database and includes one. It uses SQLite by default: a
+single file, <code>database.sqlite</code>, inside the
+<code>n8n_data</code> Docker volume. There is no database server to
+install or run.</p>
+<p>The file holds flows, encrypted credentials and run history. SQLite
+suits one user on one Mac. n8n recommends PostgreSQL for production and
+multi-user setups, which this is not.</p>
+<p>To back up, stop n8n and copy the volume. The copy is useful only
+together with the encryption key.</p>
+<h3 id="network">Network</h3>
+<p><strong>Corporate network.</strong> The proxy on this Mac failed
+during testing on 23 December, and Cisco Secure Access re-signs HTTPS
+traffic. Flows that call the internet need the Cisco root certificate
+mounted as a PEM file, with <code>NODE_EXTRA_CA_CERTS</code> pointing to
+it. TLS checks stay on.</p>
+<p><strong>Owner steps.</strong> The owner creates the n8n account, the
+API key and the app credentials in the n8n screen. Agent OS never sees
+the app credentials.</p>
+<h2 id="9-agent-contract">9. Agent contract</h2>
+<p>A flow appears in Agent OS when it meets all of these:</p>
+<ul>
+<li>It is published.</li>
+<li>It has the tag <code>agent-os</code>.</li>
+<li>It has exactly one Webhook node, with method POST, Header Auth and a
+fixed path without parameters.</li>
+<li>Its Webhook node responds through a "Respond to Webhook" node.</li>
+<li>Its workflow description in n8n says what the agent does, when to
+use it and whether it changes anything.</li>
+</ul>
+<p>Request from Agent OS:</p>
+<pre class="json"><code>{ &quot;call_id&quot;: &quot;c_ab12cd34ef56&quot;, &quot;input&quot;: &quot;Text approved by the operator&quot; }</code></pre>
+<p>Response from the flow:</p>
+<pre class="json"><code>{ &quot;status&quot;: &quot;done&quot;, &quot;output&quot;: &quot;Text for the session&quot; }</code></pre>
+<p><code>status</code> is <code>done</code>, <code>blocked</code> or
+<code>failed</code>. Agent OS records any other response shape as
+<code>failed</code>.</p>
+<h3 id="model">Model</h3>
+<p>Flows use <strong>DeepSeek V4.1 Flash</strong> through the Ollama app
+on this Mac.</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Model</td>
+<td><code>deepseek-v4.1-flash:cloud</code></td>
+</tr>
+<tr>
+<td>Ollama address inside n8n</td>
+<td><code>http://host.docker.internal:11434</code></td>
+</tr>
+<tr>
+<td>List price</td>
+<td>$0.30 input and $1.20 output per 1M tokens</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Phase 0 pulled the model.</strong> The older
+<code>deepseek-v4-flash:cloud</code> on this Mac returns an error,
+because Ollama retired it on 25 September 2026. The <code>:cloud</code>
+part matters: the full model is a 511 GB download that this Mac cannot
+run.</li>
+<li><strong>Ollama only passes requests on.</strong> The model runs in
+Ollama's cloud, so everything a flow sends to it leaves this Mac.</li>
+<li><strong>The tag has no fixed build date.</strong> Ollama can move it
+to a newer build, so answers can change without a change in n8n. If
+Ollama retires V4.1, the flows fail until the owner selects another
+model.</li>
+</ul>
+<h3 id="rule-for-cloud-models">Rule for cloud models</h3>
+<p>The approval card shows only the input that Agent OS sends to n8n. A
+flow that fetches a Jira ticket or a file by itself would send that
+content to the cloud without the operator seeing it.</p>
+<p>In version 1, a flow sends the model <strong>only the approved
+input</strong>. A flow that fetches company data needs a local model, or
+a second approval step in a later version.</p>
+<h3 id="limits">Limits</h3>
+<table>
+<thead>
+<tr>
+<th>Limit</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Input</td>
+<td>32 KB</td>
+</tr>
+<tr>
+<td>Output</td>
+<td>64 KB. Agent OS cuts longer output and says so</td>
+</tr>
+<tr>
+<td>Timeout</td>
+<td>120 seconds</td>
+</tr>
+<tr>
+<td>Automatic retries</td>
+<td>None, because a flow can have side effects</td>
+</tr>
+</tbody>
+</table>
+<h2 id="10-components">10. Components</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>server/n8n.py</code></td>
+<td>New. Connects to n8n, lists agents, calls webhooks</td>
+</tr>
+<tr>
+<td><code>server/n8n_calls.py</code></td>
+<td>New. Stores calls and controls their state</td>
+</tr>
+<tr>
+<td><code>server/workflows.py</code></td>
+<td>Stores one agent and optional instructions per workflow. Resolves
+the agent through <code>n8n.py</code>. Run id created before
+sending</td>
+</tr>
+<tr>
+<td><code>server/app.py</code></td>
+<td>New endpoints. Send checks. Sending picks the right method for each
+session type. Runs stay open while calls are pending</td>
+</tr>
+<tr>
+<td><code>server/tmuxio.py</code></td>
+<td><code>opencode_say</code> pastes multi-line text safely</td>
+</tr>
+<tr>
+<td><code>deploy/n8n/</code></td>
+<td>New. Compose file, <code>start.sh</code>, <code>stop.sh</code></td>
+</tr>
+<tr>
+<td><code>scripts/n8n-agent</code></td>
+<td>New. The command that sessions run to call an agent</td>
+</tr>
+<tr>
+<td><code>server/static/app.js</code></td>
+<td>Simple editor, approval cards, call history</td>
+</tr>
+<tr>
+<td><code>server/agents.py</code>, <code>GET /api/agents</code>,
+<code>tests/test_agents.py</code></td>
+<td>Removed. Only Workflows uses them</td>
+</tr>
+<tr>
+<td><code>.gitignore</code></td>
+<td>Adds <code>deploy/n8n/.env</code>, <code>server/.n8n.json</code>,
+<code>server/.n8n_calls.json</code></td>
+</tr>
+<tr>
+<td><code>README.md</code>, <code>docs/ARCHITECTURE.md</code>,
+<code>_ai/</code></td>
+<td>Updated to match</td>
+</tr>
+</tbody>
+</table>
+<p>No new Python dependency. <code>httpx</code> is already in use.</p>
+<h3 id="configuration">Configuration</h3>
+<p><code>server/.n8n.json</code> holds four settings. The file is
+gitignored with mode 600.</p>
+<table>
+<thead>
+<tr>
+<th>Setting</th>
+<th>Holds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>base_url</code></td>
+<td><code>http://127.0.0.1:5678</code></td>
+</tr>
+<tr>
+<td><code>api_key</code></td>
+<td>The n8n API key, used to list agents</td>
+</tr>
+<tr>
+<td><code>webhook_header</code></td>
+<td>The header name that n8n checks, <code>X-Agent-OS-Key</code></td>
+</tr>
+<tr>
+<td><code>webhook_secret</code></td>
+<td>The value sent in that header</td>
+</tr>
+</tbody>
+</table>
+<p>Agent OS rejects any <code>base_url</code> that is not localhost and
+bypasses the system proxy for these calls. The API key needs only the
+scopes to list and read workflows and their tags.</p>
+<h3 id="listing-agents">Listing agents</h3>
+<p>Agent OS calls
+<code>GET /api/v1/workflows?active=true&amp;tags=agent-os</code>,
+follows <code>nextCursor</code> and caches the list for 10 seconds. It
+reads the webhook path from each flow. The list leaves out the
+description, so Agent OS makes one more request per flow to read it.</p>
+<p>A workflow stores the id as <code>n8n:&lt;workflow id&gt;</code> in
+<code>agent_id</code>. n8n ids belong to one n8n instance. A YAML file
+imported on another machine needs its agent picked again.</p>
+<h2 id="11-api-and-command">11. API and command</h2>
+<table>
+<thead>
+<tr>
+<th>Endpoint</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /api/n8n/status</code></td>
+<td>Online, offline or not configured</td>
+</tr>
+<tr>
+<td><code>GET /api/n8n/agents</code></td>
+<td>Valid agents, plus invalid flows with reasons</td>
+</tr>
+<tr>
+<td><code>POST /api/n8n/calls</code></td>
+<td>Creates a pending call from <code>run_id</code>,
+<code>agent_id</code> and <code>input</code></td>
+</tr>
+<tr>
+<td><code>GET /api/n8n/calls/{call_id}</code></td>
+<td>Returns status, and output once finished</td>
+</tr>
+<tr>
+<td><code>GET /api/sessions/{id}/n8n/calls</code></td>
+<td>Lists calls for the session page</td>
+</tr>
+<tr>
+<td><code>POST /api/n8n/calls/{call_id}/approve</code></td>
+<td>Approves, with optional edited input</td>
+</tr>
+<tr>
+<td><code>POST /api/n8n/calls/{call_id}/reject</code></td>
+<td>Rejects, with an optional reason</td>
+</tr>
+</tbody>
+</table>
+<h3 id="the-n8n-agent-command">The <code>n8n-agent</code> command</h3>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Returns</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>n8n-agent run &lt;run_id&gt; &lt;agent_id&gt;</code>, with the
+input on stdin</td>
+<td>The call id and "waiting for approval. End the turn; a notice
+arrives when it finishes"</td>
+</tr>
+<tr>
+<td><code>n8n-agent result &lt;call_id&gt;</code></td>
+<td>Status and output, labelled as untrusted data</td>
+</tr>
+</tbody>
+</table>
+<p>The script calls the Agent OS API on localhost and bypasses the
+system proxy. It holds no keys. The workflow prompt gives its full path
+and the exact commands, so it works from any repo with nothing to
+register.</p>
+<p><strong>Why not MCP.</strong> An MCP server needs an entry in the
+global config of both Claude Code and opencode. The script does the same
+job without touching either file, and one version serves both tools. The
+existing <code>agent-os</code> MCP server stays as it is, read-only.</p>
+<p><strong>Trade-off.</strong> In manual and auto-safe sessions, the
+terminal also asks before the script runs. That prompt is separate from
+the approval in Agent OS.</p>
+<h3 id="opencode">opencode</h3>
+<p>opencode uses the same script. It needs two fixes in Agent OS:</p>
+<ul>
+<li>Workflows sends every prompt with the Claude typing method. opencode
+has its own, <code>opencode_say</code>, which the workflow Send button
+does not use today.</li>
+<li><code>opencode_say</code> types text as raw keys. A workflow prompt
+has many lines, so it needs the paste method that Claude sessions
+already use.</li>
+</ul>
+<p>opencode needs a working model of its own before the live test. On 23
+December the DeepSeek launcher fell back to the Qwen server, which
+failed with a certificate error.</p>
+<h3 id="linking-a-call-to-a-session">Linking a call to a session</h3>
+<p><code>docs/MCP.md</code> records that session identity is unreliable:
+ids change after <code>/clear</code>. Agent OS avoids the problem with a
+run id, which works the same way for Claude Code and opencode:</p>
+<ol type="1">
+<li>Agent OS creates the <code>run_id</code> before it sends the
+workflow.</li>
+<li>Agent OS adds the run id and call instructions after the operator's
+edits, so an edit cannot remove them.</li>
+<li><code>POST /api/n8n/calls</code> finds the session and workflow from
+the run id. It refuses a superseded run or an agent that is not the one
+in that run.</li>
+</ol>
+<h2 id="12-call-states">12. Call states</h2>
+<pre><code>pending ──approve──&gt; running ──&gt; done | blocked | failed | timeout
+   ├──reject──&gt; rejected
+   └──24 hours──&gt; expired</code></pre>
+<ul>
+<li>Approval changes the state once, under a lock. A double click cannot
+run a flow twice.</li>
+<li><code>timeout</code> means the outcome is unknown. The flow can
+still finish in n8n, and the card says so.</li>
+<li>After an Agent OS restart, any <code>running</code> call becomes
+<code>timeout</code>.</li>
+<li>When all of a run's calls finish, Agent OS sends the session one
+notice. If the session is busy or showing a prompt, Agent OS waits until
+it is idle. Claude Code shows a dim suggestion in an empty input box.
+Agent OS does not count that as typed text.</li>
+<li>Today Agent OS closes a run when the session goes quiet. A session
+waiting for approval is quiet, so Agent OS keeps the run open while any
+call is pending or running.</li>
+</ul>
+<p><code>server/.n8n_calls.json</code> stores the approved input,
+output, status and times. The file has mode 600. Agent OS keeps 30 days
+or 500 calls, whichever is smaller.</p>
+<h2 id="13-security">13. Security</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Control</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Yolo approves a data transfer</td>
+<td>Approval lives in Agent OS, not in the terminal prompt. Yolo can
+only create a pending request</td>
+</tr>
+<tr>
+<td>Sensitive data reaches the cloud model</td>
+<td>The card shows the exact input and a "goes to Ollama cloud" warning.
+The operator approves each call, and there is no "approve all". Flows
+must not add fetched data (section 9)</td>
+</tr>
+<tr>
+<td>Agent OS cannot enforce the rule on fetched data</td>
+<td>The owner checks each flow before tagging it
+<code>agent-os</code></td>
+</tr>
+<tr>
+<td>n8n output carries hidden instructions</td>
+<td>The session gets output only through <code>n8n-agent result</code>,
+labelled as data. The label lowers the risk but does not remove it</td>
+</tr>
+<tr>
+<td>A flow sends email or changes a system</td>
+<td>Version 1 uses read-only flows. The no-send email rule applies to
+n8n flows too</td>
+</tr>
+<tr>
+<td>Keys leak</td>
+<td>Keys stay in gitignored files and never enter prompts, logs or the
+browser</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Ollama is open to the network.</strong> Ollama on this Mac
+listens on all addresses, not only localhost. Other machines on the same
+network can reach it unless a firewall blocks them. Phase 0 tests
+whether n8n still works with Ollama limited to localhost. If it does,
+the owner decides whether to switch.</p>
+<p><strong>Known gap.</strong> Agent OS has no login. A session with
+shell access can call the approve endpoint or read the key file.
+Approval therefore protects against mistakes and yolo, not against a
+hostile process on this Mac. Closing the gap needs a login for Agent OS,
+which is a separate project.</p>
+<h2 id="14-tests">14. Tests</h2>
+<p>Automated tests use a fake n8n and cover:</p>
+<ul>
+<li>Listing: paging, missing tag, broken contract, n8n offline</li>
+<li>Calls: approve, edit, reject, expiry, double approval, timeout, bad
+response, oversized input and output</li>
+<li>Access: wrong run id, superseded run, agent outside the
+workflow</li>
+<li>Runs: the run stays open during approval, and <code>/clear</code>
+keeps the link</li>
+<li>Autonomy: a yolo session's call stays pending</li>
+<li>opencode: a multi-line prompt arrives as one message, and the finish
+notice arrives</li>
+<li>Grok and Antigravity: Assign and Send are blocked</li>
+<li>An agent that is missing or not published blocks Assign and Send,
+and YAML round trips still work</li>
+</ul>
+<p>A live test then runs an echo flow and one real agent end to end,
+once from Claude Code and once from opencode.</p>
+<h2 id="15-build-phases">15. Build phases</h2>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Work</th>
+<th>Done when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0. Install</td>
+<td>Start and stop scripts. Pull the model. Owner creates the account
+and key. Confirm the assumptions below</td>
+<td>The echo flow answers, a test flow gets a DeepSeek reply, and flows
+survive a stop and start</td>
+</tr>
+<tr>
+<td>1. List</td>
+<td><code>n8n.py</code>, status and agent endpoints</td>
+<td>Agent OS lists the echo flow</td>
+</tr>
+<tr>
+<td>2. Switch</td>
+<td>Delete the two old workflows, picker, prompt text, Claude roster
+removed</td>
+<td>A workflow saves with an n8n agent</td>
+</tr>
+<tr>
+<td>3. Call</td>
+<td>Approval, webhook call, <code>n8n-agent</code> script, notices,
+history</td>
+<td>A yolo session waits for approval, then uses the echo result. Tested
+in Claude Code and opencode</td>
+</tr>
+<tr>
+<td>4. First real agent</td>
+<td>The requirements checker, using only the approved input</td>
+<td>The operator completes a full run with it</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Phase 0 confirms these assumptions:</strong></p>
+<ul>
+<li>The free self-hosted edition allows the public API and API key
+scopes. The n8n docs checked do not say.</li>
+<li>The API returns the Webhook node's path and settings, and the
+workflow description.</li>
+<li>The <code>tags</code> filter works as described.</li>
+<li>The n8n licence permits this internal use.</li>
+<li>The n8n Ollama node works with this model, including tool calls if a
+flow needs them.</li>
+<li>The Ollama account on this Mac has access to the model, and the
+corporate network allows it.</li>
+</ul>
+<p><strong>Results on 2026-12-25</strong></p>
+<ul>
+<li>Confirmed: the licence, the Ollama node with this model (no tool
+calls tested), account access and the network path.</li>
+<li>Confirmed with a real API key: Agent OS lists both published flows
+with their path and description.</li>
+<li>Claude Code and opencode both completed the echo flow. Claude Code
+completed a run with the requirements checker. After the change to one
+agent per workflow, Claude Code completed the echo flow again. A yolo
+session's call stayed pending until the operator approved it.</li>
+</ul>
+<p>If the API is not available, Agent OS reads the agent list from a
+local file instead. The rest of the design stays the same.</p>
+<p><strong>Rollback.</strong> Revert the code and run
+<code>stop.sh</code>. The two deleted workflows do not come back. The
+n8n data volume stays unless the owner deletes it.</p>
+<h2 id="16-decisions">16. Decisions</h2>
+<p>The owner has settled every open point:</p>
+<ul>
+<li><strong>Model:</strong> DeepSeek V4.1 Flash through Ollama</li>
+<li><strong>First agent:</strong> a requirements checker. The session
+sends a requirement, and the agent returns gaps, questions and
+acceptance criteria. It needs no company system</li>
+<li><strong>Approval:</strong> the operator approves every call</li>
+<li><strong>Session types:</strong> Claude Code and opencode</li>
+<li><strong>n8n control:</strong> start and stop scripts</li>
+<li><strong>Old workflows:</strong> deleted</li>
+<li><strong>Workflow shape:</strong> one workflow, one n8n agent. No
+stages</li>
+</ul>
+<p>The <code>n8n-agent</code> script replaces MCP. The owner approved
+this draft on 2026-12-25.</p>
+<h2 id="sources">Sources</h2>
+<ul>
+<li><a href="https://docs.n8n.io/connect/n8n-api/workflow">n8n: list
+workflows API</a></li>
+<li><a
+href="https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.webhook">n8n:
+Webhook node</a></li>
+<li><a
+href="https://docs.n8n.io/integrations/builtin/core-nodes/n8n-nodes-base.respondtowebhook">n8n:
+Respond to Webhook</a></li>
+<li><a
+href="https://docs.n8n.io/deploy/host-n8n/install-options/install-using-docker-compose">n8n:
+Docker Compose install</a></li>
+<li><a
+href="https://docs.n8n.io/deploy/host-n8n/configure-n8n/basic-configuration/use-environment-variables/deployment">n8n:
+deployment variables</a></li>
+<li><a
+href="https://docs.n8n.io/deploy/host-n8n/configure-n8n/security/block-specific-nodes">n8n:
+blocked nodes</a></li>
+<li><a
+href="https://docs.n8n.io/deploy/host-n8n/configure-n8n/choose-n8ns-database">n8n:
+databases</a></li>
+<li><a
+href="https://docs.n8n.io/integrations/builtin/cluster-nodes/sub-nodes/n8n-nodes-langchain.lmchatollama/common-issues">n8n:
+Ollama connection</a></li>
+<li><a href="https://ollama.com/library/deepseek-v4.1-flash">Ollama:
+deepseek-v4.1-flash</a></li>
+</ul></main></body></html>

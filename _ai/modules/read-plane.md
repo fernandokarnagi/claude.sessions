@@ -17,5 +17,5 @@ Pure, file-based, cached by mtime+size. Never writes transcripts. Part of [[arch
 | `index.py` | FTS5 full-text search in `server/.search.db`; derived, delete to rebuild. See [[features/cost-and-search]]. |
 | `prices.py` / `ledger.py` | Model price class (metered/subscription/local/unknown) and cost rollups. |
 | `ollamausage.py` | Ollama cloud quota via signed `GET /api/usage`. |
-| `models.py` | Maps resolved model ids to launch names from `runclaude_*.sh`. |
+| `models.py` | Maps resolved model ids to launch names from `runclaude_*.sh`. Lists the launchers and runs one to resume a session (`POST /api/sessions/{id}/start`). |
 | `summarizer.py` | Throwaway `claude --print` runs for summaries, tasks and Mailbox subject matching. See [[features/mailbox]]. |

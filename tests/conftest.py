@@ -1,9 +1,8 @@
 """
 Shared fixtures.
 
-The agent roster is a folder of markdown files on the machine, so every test
-that touches stages points it at a scratch folder of its own. Nothing reads
-the operator's real ~/.claude/agents.
+Workflow agents are n8n flows, so every test gets a fixed list of three in place
+of a live n8n.
 
 The full-text index is pointed at a scratch file for the same reason, and its
 background refresh is disarmed: a test that calls /api/search must not spend
@@ -13,7 +12,7 @@ the running server is using.
 
 import pytest
 
-from server import agents, app, index
+from server import app, index, n8n, n8n_calls, sdkio
 
 
 @pytest.fixture(autouse=True)
@@ -21,34 +20,21 @@ def _testclient_host(monkeypatch):
     """TestClient sends Host: testserver; allow it in tests only."""
     monkeypatch.setattr(app, "_LOCAL_HOSTS", app._LOCAL_HOSTS | {"testserver"})
 
-# What a Claude Code agent file actually looks like: YAML frontmatter naming
-# the agent and saying when to use it, then the system prompt as the body.
-ROSTER = {
-    "researcher.md": (
-        "---\nname: Researcher\ndescription: Find prior art\n---\n"
-        "You research thoroughly.\n"),
-    "builder.md": (
-        "---\nname: Builder\ndescription: Write the code\n---\n"
-        "You write the code.\n"),
-    "reviewer.md": (
-        "---\nname: Reviewer\ndescription: Check the work\n---\n"
-        "You review.\n"),
-}
-
 
 @pytest.fixture(autouse=True)
-def roster(tmp_path, monkeypatch):
-    """A three-agent folder, fresh per test. Returns the path so a test can
-    add, edit, or delete a file and watch the roster follow."""
-    box = tmp_path / "agents"
-    box.mkdir()
-    for name, text in ROSTER.items():
-        (box / name).write_text(text, encoding="utf-8")
-    monkeypatch.setattr(agents, "AGENTS_DIR", str(box))
-    # The cache is keyed on the folder's mtimes, and a tmp folder made in the
-    # same second as the last one can fingerprint identically — so clear it.
-    monkeypatch.setattr(agents, "_cache", {"at": 0.0, "sig": None, "agents": []})
-    return box
+def n8n_agents(tmp_path, monkeypatch):
+    """Three agents, as if n8n had just answered. The settings and call log are
+    scratch files, so no test reads the real keys or reaches the real n8n."""
+    monkeypatch.setattr(n8n, "_PATH", str(tmp_path / ".n8n.json"))
+    monkeypatch.setattr(n8n_calls, "_PATH", str(tmp_path / ".n8n_calls.json"))
+    agents = [{"id": name, "name": name, "description": note, "path": name.lower(),
+               "url": f"http://127.0.0.1:5678/workflow/{name}"}
+              for name, note in (("Builder", "Write the code"),
+                                 ("Researcher", "Find prior art"),
+                                 ("Reviewer", "Check the work"))]
+    listing = {"state": "online", "error": "", "agents": agents, "invalid": []}
+    monkeypatch.setattr(n8n, "_cache", {"until": float("inf"), "listing": listing})
+    return listing
 
 
 @pytest.fixture(autouse=True)
@@ -57,3 +43,10 @@ def search_index(tmp_path, monkeypatch):
     monkeypatch.setattr(index, "DB_PATH", str(tmp_path / ".search.db"))
     monkeypatch.setattr(index, "ensure_fresh", lambda force=False: False)
     return tmp_path / ".search.db"
+
+
+@pytest.fixture(autouse=True)
+def sdk_dir(tmp_path, monkeypatch):
+    """No runner in this folder, so no test sees or drives a real SDK session."""
+    monkeypatch.setattr(sdkio, "DIR", str(tmp_path / "sdk"))
+    monkeypatch.setattr(sdkio, "_cache", {"at": 0.0, "state": {}})

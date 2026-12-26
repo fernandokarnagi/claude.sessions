@@ -8,7 +8,9 @@ implies an answer to that. Those wait for a human at every level, including
 yolo.
 """
 
-from server import autonomy
+import pytest
+
+from server import app, autonomy
 
 
 def gate(*labels, **extra):
@@ -88,3 +90,64 @@ def test_checkbox_widget_is_a_choice():
 
 def test_manual_answers_nothing():
     assert autonomy.decide("manual", gate("Yes", "No")) is None
+
+
+# --- what the dashboard shows: only gates a human has to answer --------------
+
+@pytest.fixture
+def watching(monkeypatch):
+    monkeypatch.delenv("AUTONOMY_DISABLED", raising=False)
+    monkeypatch.setattr(autonomy, "_started", True)
+    monkeypatch.setattr(autonomy, "_paused", False)
+    monkeypatch.setattr(autonomy, "_hidden", {})
+    monkeypatch.setattr(autonomy, "_fails", {})
+    levels = {"y": "yolo", "q": "yolo", "s": "auto-safe"}
+    monkeypatch.setattr(autonomy, "all", lambda: levels)
+    monkeypatch.setattr(autonomy, "get", lambda sid: levels.get(sid, "manual"))
+
+
+def test_only_gates_autonomy_will_answer_are_hidden(watching):
+    bash = gate("Yes", "No", context="Bash command rm x")
+    assert autonomy.will_answer("y", bash)
+    assert not autonomy.will_answer("s", bash)
+    assert not autonomy.will_answer("m", bash)
+    assert not autonomy.will_answer("y", gate("Red", "Blue"))
+    assert not autonomy.will_answer("y", None)
+
+
+def test_a_gate_autonomy_cannot_clear_is_shown(watching, monkeypatch):
+    p = gate("Yes", "No")
+    assert autonomy.will_answer("y", p)
+    monkeypatch.setattr(autonomy, "_paused", True)
+    assert not autonomy.will_answer("y", p)
+    monkeypatch.setattr(autonomy, "_paused", False)
+    now = autonomy.time.time()
+    monkeypatch.setattr(autonomy.time, "time", lambda: now + autonomy.HIDE_SECS + 1)
+    assert not autonomy.will_answer("y", p)          # still up: show it
+    autonomy._mark_answered("y", autonomy._sig(p))
+    assert autonomy.will_answer("y", p)              # same command, new gate
+    autonomy._fails["y"] = (autonomy._sig(p), autonomy.MAX_ATTEMPTS)
+    assert not autonomy.will_answer("y", p)          # watcher gave up
+
+
+def test_session_endpoint_and_board_leave_out_a_self_answered_gate(watching, monkeypatch):
+    prompts = {"y": gate("Yes", "No"), "q": gate("Red", "Blue"), "m": gate("Yes", "No")}
+    state = {k: {"prompt": p, "spinner": "", "error": None} for k, p in prompts.items()}
+    monkeypatch.setattr(app.sdkio, "state", lambda: state)
+    monkeypatch.setattr(app.tmuxio, "pending_ids", lambda: set(prompts))
+    monkeypatch.setattr(app.tmuxio, "pending", prompts.get)
+    assert app.api_tmux("y")["prompt"] is None
+    assert app.api_tmux("m")["prompt"] == prompts["m"]
+    assert autonomy.human_gated_ids() == {"q", "m"}
+    prompts["y"] = None                              # answered, cache still lists it
+    assert autonomy.human_gated_ids() == {"q", "m"}
+
+
+def test_opencode_status_while_autonomy_answers(watching, monkeypatch):
+    monkeypatch.setattr(app.tmuxio, "opencode_pending", lambda sid: gate("Yes", "No"))
+    monkeypatch.setattr(app.tmuxio, "opencode_working", lambda sid: False)
+    for on_sdk, want in ((True, ("THINKING", False)), (False, ("WAITING", True))):
+        monkeypatch.setattr(app.sdkio, "has", lambda sid: on_sdk)
+        s = {}
+        app._apply_opencode_live(s, "y")
+        assert (s["status"], s["pending_approval"]) == want

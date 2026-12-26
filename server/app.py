@@ -22,14 +22,14 @@ import uuid
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import (agents, agyparser, archives, attention, autonomy, bqr, budgets,
+from . import (agyparser, archives, attention, autonomy, bqr, budgets,
                descriptions, emails, events, grokparser, index, ledger, models, ollamausage,
-               m365, opencodeparser, overrides, parser, pins, prices, projects,
-               registry, resume, runner, subagents, summaries, summarizer,
+               m365, n8n, n8n_calls, opencodeparser, overrides, parser, pins, prices, projects,
+               registry, resume, runner, sdkio, subagents, summaries, summarizer,
                tasks, tmuxio, workflows)
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -44,6 +44,7 @@ def _start_background():
     autonomy.start_watcher()
     resume.start()     # "continue" after a transient API error (see resume.py)
     events.start()     # SSE change feed; idle until a browser subscribes
+    n8n_calls.start(_session_idle, _say_any)   # finish notices for n8n calls
 
 
 @app.get("/api/events")
@@ -187,8 +188,12 @@ def _decorate(summary: dict, web_mtimes: dict, running: set[str],
     live_ids = live_ids if live_ids is not None else tmuxio.tmux_sessions()
     working = working_ids if working_ids is not None else tmuxio.working_ids()
     summary["live_tmux"] = sid in live_ids
+    summary["live_sdk"] = sdkio.has(sid)
     if summary["live_tmux"]:
-        summary["status"] = "THINKING" if sid in working else "WAITING"
+        # A gate autonomy is about to answer isn't waiting on anyone.
+        busy = sid in working or (sid in tmuxio.pending_ids()
+                                  and sid not in autonomy.human_gated_ids())
+        summary["status"] = "THINKING" if busy else "WAITING"
     elif summary.get("status") == "THINKING":
         summary["status"] = "WAITING"
 
@@ -240,7 +245,7 @@ def api_sessions(limit: str = Query("10"), offset: int = Query(0),
     data = parser.list_sessions(limit=lim, offset=offset, statuses=statuses,
                                 archived_ids=arch_ids, archived_mode=mode)
     web_mtimes, running, titles = registry.web_mtimes(), runner.running_ids(), overrides.all_titles()
-    gated = tmuxio.pending_ids()
+    gated = autonomy.human_gated_ids()
     live_tmux = tmuxio.tmux_sessions()
     levels = autonomy.all()
     proj_map = projects.tags_by_session()
@@ -288,7 +293,10 @@ def api_sessions(limit: str = Query("10"), offset: int = Query(0),
 def _agy_live_status(session_id: str, visible: str | None) -> tuple[str, bool]:
     """(status, pending_approval) for a live agy pane: gate → WAITING+gate,
     generating → THINKING, idle input box → WAITING."""
-    if agyparser.parse_gate(visible) is not None or tmuxio.parse_prompt(visible) is not None:
+    gate = agyparser.parse_gate(visible) or tmuxio.parse_prompt(visible)
+    if gate is not None:
+        if autonomy.will_answer(session_id, gate):
+            return "THINKING", False
         return "WAITING", True
     if agyparser.is_generating(visible):
         return "THINKING", False
@@ -454,12 +462,16 @@ def _apply_grok_live(s: dict, session_id: str) -> None:
 def _apply_opencode_live(s: dict, session_id: str) -> None:
     """Status + gate flag for a live opencode pane: a permission gate pins
     WAITING and raises pending_approval, mid-turn is THINKING, else WAITING."""
-    if tmuxio.opencode_pending(session_id) is not None:
+    s["live_sdk"] = sdkio.has(session_id)
+    gate = tmuxio.opencode_pending(session_id)
+    # The watcher answers opencode gates on the SDK only, not in tmux.
+    answering = s["live_sdk"] and autonomy.will_answer(session_id, gate)
+    if gate is not None and not answering:
         s["status"] = "WAITING"
         s["pending_approval"] = True
         return
     s["pending_approval"] = False
-    s["status"] = "THINKING" if tmuxio.opencode_working(session_id) else "WAITING"
+    s["status"] = "THINKING" if answering or tmuxio.opencode_working(session_id) else "WAITING"
 
 
 @app.get("/api/search")
@@ -904,7 +916,7 @@ def _summary_by_id(session_id: str, titles: dict, arch_ids: set, marked: set,
     if summary is not None:
         _decorate(summary, registry.web_mtimes(), runner.running_ids(),
                   titles=titles, archived=arch_ids, live_ids=live_ids, marked=marked)
-        summary["pending_approval"] = session_id in tmuxio.pending_ids()
+        summary["pending_approval"] = session_id in autonomy.human_gated_ids()
         summary["autonomy"] = autonomy.get(session_id)
         summary["task_count"] = tasks.pending_count(session_id)
         return summary
@@ -1690,8 +1702,16 @@ async def api_send(session_id: str, body: SendBody):
 def api_tmux(session_id: str):
     """Live tmux screen + any pending permission prompt for this session.
 
-    `prompt` is non-null only when the live REPL is sitting at a Yes/No/... gate.
+    `prompt` is non-null only when the live REPL is sitting at a Yes/No/... gate
+    that a human has to answer; one autonomy is about to answer is left out.
     """
+    sdk = sdkio.state().get(session_id)
+    if sdk:
+        prompt = sdk["prompt"]
+        if autonomy.will_answer(session_id, prompt):
+            prompt = None
+        return {"session_id": session_id, "has_tmux": True, "prompt": prompt,
+                "spinner": sdk["spinner"] or None, "error": sdk["error"], "screen": None}
     is_agy = agyparser.has_conversation(session_id)
     is_opencode = not is_agy and opencodeparser.has_session(session_id)
     is_grok = not is_agy and not is_opencode and grokparser.has_session(session_id)
@@ -1721,6 +1741,9 @@ def api_tmux(session_id: str):
         prompt = None
     if prompt is None and not is_opencode and not is_grok:
         prompt = tmuxio.parse_prompt(screen)
+    # The watcher doesn't read opencode's tmux gates, so those always show.
+    if not is_opencode and autonomy.will_answer(session_id, prompt):
+        prompt = None
     # opencode's spinner is bare animated dots — no "what it's thinking" text to
     # lift out of it, so it stays empty rather than showing noise.
     if is_agy:
@@ -1777,23 +1800,41 @@ def api_paste(session_id: str, body: PasteBody):
     return {"path": path, "bytes": len(blob)}
 
 
-@app.post("/api/sessions/{session_id}/spawn")
-def api_spawn(session_id: str):
-    """Start a live tmux session that resumes this Claude session, so /say and
-    permission gates work against a live REPL."""
-    if parser.get_session(session_id) is None:
+class StartBody(BaseModel):
+    launcher: str       # the `key` of one of this session's launchers
+
+
+@app.post("/api/sessions/{session_id}/start")
+def api_start(session_id: str, body: StartBody):
+    """Bring an offline session back with one of its launchers. The browser
+    names a launcher; the script path always comes from our own list."""
+    if summary := parser.get_summary(session_id):
+        choices = models.launchers()
+    elif agyparser.has_conversation(session_id):
+        summary, choices = agyparser.get_summary(session_id), models.agy_launchers()
+    elif grokparser.has_session(session_id):
+        summary, choices = grokparser.get_summary(session_id), models.grok_launchers()
+    elif opencodeparser.has_session(session_id):
+        summary, choices = opencodeparser.get_summary(session_id), models.opencode_launchers()
+    if not summary:
         raise HTTPException(status_code=404, detail="session not found")
-    cwd = parser.session_cwd(session_id)
-    result = tmuxio.spawn(session_id, cwd)
-    if not result.get("ok"):
-        raise HTTPException(status_code=409, detail=result.get("error", "spawn failed"))
+    script = next((c["script"] for c in choices if c["key"] == body.launcher), None)
+    if script is None:
+        raise HTTPException(status_code=400, detail="unknown launcher for this session")
+    if tmuxio.has_session(session_id):
+        return {"ok": True, "already": True}
+    cwd = summary.get("cwd")
+    if not cwd or not os.path.isdir(cwd):
+        raise HTTPException(status_code=409, detail=f"project folder not found: {cwd}")
+    result = models.launch(script, session_id, cwd)
+    if not result["ok"]:
+        raise HTTPException(status_code=409, detail=result["error"])
     return result
 
 
 @app.get("/api/launchers")
 def api_launchers():
-    """Tmux launch scripts for the copy-paste popup. `claude` = runclaude_*.sh
-    (per model); `agy` = runagy_*.sh (Antigravity, agy --conversation <id>)."""
+    """Launch scripts the start popup offers, by session type."""
     return {"launchers": models.launchers(), "agy": models.agy_launchers(),
             "grok": models.grok_launchers(),
             "opencode": models.opencode_launchers()}
@@ -1900,6 +1941,30 @@ class SayBody(BaseModel):
     text: str
 
 
+def _say_any(session_id: str, text: str) -> dict:
+    """Type into a live REPL with the method its session type needs."""
+    # grok's editor debounces keystrokes — a plain type+Enter often lands the
+    # Enter as a newline instead of a submit. grok_say settles + verifies.
+    if grokparser.has_session(session_id):
+        return tmuxio.grok_say(session_id, text)
+    if opencodeparser.has_session(session_id):
+        return tmuxio.opencode_say(session_id, text)
+    return tmuxio.say(session_id, text)
+
+
+def _session_idle(session_id: str) -> bool:
+    """True when a line typed now starts a new turn: the session is live, not
+    generating, not showing a prompt, and nobody is halfway through typing."""
+    if session_id not in tmuxio.tmux_sessions():
+        return False
+    if opencodeparser.has_session(session_id):
+        return not (tmuxio.opencode_working(session_id)
+                    or tmuxio.opencode_pending(session_id)
+                    or tmuxio.opencode_composer_has_text(session_id))
+    return not (session_id in tmuxio.working_ids() | tmuxio.pending_ids()
+                or tmuxio._composer_has_text(session_id))
+
+
 @app.post("/api/sessions/{session_id}/say")
 def api_say(session_id: str, body: SayBody):
     """Type a message into the live tmux REPL (continuous conversation).
@@ -1907,14 +1972,7 @@ def api_say(session_id: str, body: SayBody):
     Use this for sessions running in tmux instead of /send (which forks a
     separate headless `claude --resume`).
     """
-    # grok's editor debounces keystrokes — a plain type+Enter often lands the
-    # Enter as a newline instead of a submit. grok_say settles + verifies.
-    if grokparser.has_session(session_id):
-        result = tmuxio.grok_say(session_id, body.text)
-    elif opencodeparser.has_session(session_id):
-        result = tmuxio.opencode_say(session_id, body.text)
-    else:
-        result = tmuxio.say(session_id, body.text)
+    result = _say_any(session_id, body.text)
     if not result.get("ok"):
         raise HTTPException(status_code=409, detail=result.get("error", "say failed"))
     return result
@@ -2092,7 +2150,7 @@ def api_triage():
     arch_ids = archives.archived_ids()
     data = parser.list_sessions(limit=None, archived_ids=arch_ids,
                                 archived_mode="exclude")
-    gated = tmuxio.pending_ids()
+    gated = autonomy.human_gated_ids()
     live_tmux = tmuxio.tmux_sessions()
     marked = attention.marked_ids()
     web_mtimes, running, titles = registry.web_mtimes(), runner.running_ids(), overrides.all_titles()
@@ -2363,17 +2421,16 @@ def api_relay(body: RelayBody):
 
 
 # ---------------------------------------------------------------------------
-# Workflows — reusable multi-agent blueprints (see server/workflows.py).
+# Workflows — named shortcuts to n8n agents (see server/workflows.py).
 # ---------------------------------------------------------------------------
 class WorkflowBody(BaseModel):
     title: str = ""
-    description: str = ""
 
 
 class WorkflowDocBody(BaseModel):
     title: str | None = None
-    description: str | None = None
-    stages: list[dict] | None = None
+    agent_id: str | None = None
+    instructions: str | None = None
 
 
 _MAX_YAML_BYTES = 1024 * 1024
@@ -2383,27 +2440,70 @@ class ImportBody(BaseModel):
     yaml: str = ""
 
 
-class PreviewBody(BaseModel):
-    stage_index: int = 0
-    # The stage as it stands in the editor, unsaved. Without it preview falls
-    # back to the stored stage at stage_index.
-    stage: dict | None = None
-    title: str | None = None
+@app.get("/api/n8n/status")
+def api_n8n_status():
+    """online, offline or not_configured, with the reason."""
+    ls = n8n.listing()
+    return {"state": ls["state"], "error": ls["error"]}
 
 
-@app.get("/api/agents")
-def api_agents():
-    """The agent roster, read from Claude's own agents folder.
+@app.get("/api/n8n/agents")
+def api_n8n_agents():
+    """Flows a workflow can use, plus the tagged ones that break the contract."""
+    return n8n.listing()
 
-    Read-only on purpose: agents are defined by the files in ~/.claude/agents,
-    so the dashboard shows them and never becomes a second place to edit them.
-    """
-    return {"agents": agents.list_agents(), "dir": agents.AGENTS_DIR}
+
+class N8nCallBody(BaseModel):
+    run_id: str
+    agent_id: str
+    input: str
+
+
+class N8nApproveBody(BaseModel):
+    input: str | None = None
+
+
+class N8nRejectBody(BaseModel):
+    reason: str = ""
+
+
+@app.exception_handler(n8n_calls.CallError)
+async def _n8n_call_error(request, exc):
+    return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+
+@app.post("/api/n8n/calls")
+def api_n8n_create_call(body: N8nCallBody):
+    """A session asks for an agent. The call waits for the operator."""
+    c = n8n_calls.create(body.run_id, body.agent_id, body.input)
+    return {"call_id": c["call_id"], "status": c["status"]}
+
+
+@app.get("/api/n8n/calls/{call_id}")
+def api_n8n_call(call_id: str):
+    return n8n_calls.result(call_id)
+
+
+@app.post("/api/n8n/calls/{call_id}/approve")
+def api_n8n_approve(call_id: str, body: N8nApproveBody | None = None):
+    c = n8n_calls.approve(call_id, body.input if body else None)
+    return {"call_id": call_id, "status": c["status"]}
+
+
+@app.post("/api/n8n/calls/{call_id}/reject")
+def api_n8n_reject(call_id: str, body: N8nRejectBody | None = None):
+    c = n8n_calls.reject(call_id, body.reason if body else "")
+    return {"call_id": call_id, "status": c["status"]}
+
+
+@app.get("/api/sessions/{session_id}/n8n/calls")
+def api_session_n8n_calls(session_id: str):
+    return {"calls": n8n_calls.for_session(session_id)}
 
 
 @app.get("/api/workflows")
 def api_workflows():
-    """All workflows with counts (list page + the assign picker)."""
+    """All workflows, for the list page and the assign picker."""
     return {"workflows": workflows.list_workflows()}
 
 
@@ -2411,7 +2511,7 @@ def api_workflows():
 def api_create_workflow(body: WorkflowBody):
     if not body.title.strip():
         raise HTTPException(status_code=400, detail="title is required")
-    return workflows.create_workflow(body.title, body.description)
+    return workflows.create_workflow(body.title)
 
 
 @app.get("/api/workflows/{wid}")
@@ -2426,12 +2526,8 @@ def api_workflow(wid: str):
 def api_update_workflow(wid: str, body: WorkflowDocBody):
     """One PUT replaces the whole document — the editor saves on a button, so
     there is no partial-update case to serve."""
-    try:
-        wf = workflows.update_workflow(wid, title=body.title,
-                                       description=body.description,
-                                       stages=body.stages)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+    wf = workflows.update_workflow(wid, title=body.title, agent_id=body.agent_id,
+                                   instructions=body.instructions)
     if wf is None:
         raise HTTPException(status_code=404, detail="workflow not found")
     return wf
@@ -2462,31 +2558,9 @@ def api_import_workflow(body: ImportBody):
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
-@app.post("/api/workflows/{wid}/preview")
-def api_preview_stage(wid: str, body: PreviewBody):
-    """Exactly what a send would type — shown before anything is sent.
-
-    With a `stage` in the body this composes what is on screen, so ticking an
-    agent and pressing preview shows that agent. Saving is still what makes it
-    real: the send path reads the stored workflow, never this.
-    """
-    wf = workflows.get_workflow(wid)
-    if wf is None:
-        raise HTTPException(status_code=404, detail="workflow not found")
-    try:
-        if body.stage is not None:
-            stage = workflows.validate([body.stage])[0]
-            return {"prompt": workflows.compose(body.title or wf["title"], stage),
-                    "saved": False}
-        return {"prompt": workflows.compose_stage(wid, body.stage_index), "saved": True}
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-
-
-# A stage prompt is a prompt, not a payload. The composed one is ~1KB; this
-# leaves generous room to edit before sending and still refuses a paste of
-# something that was never meant to be typed into a REPL.
-_MAX_STAGE_PROMPT = 100_000
+# A workflow prompt is a prompt, not a payload. This leaves generous room to edit
+# before sending and still refuses a paste never meant for a REPL.
+_MAX_WORKFLOW_PROMPT = 100_000
 
 
 def _session_pulse(session_id: str) -> dict:
@@ -2521,6 +2595,9 @@ def _settle_runs(session_id: str) -> None:
     mtime = pulse.get("mtime")
     if not mtime or time.time() - mtime < parser.THINKING_MAX_AGE:
         return
+    runs = workflows.list_runs(session_id)
+    if runs and n8n_calls.holds_run(runs[0]["run_id"]):
+        return                 # quiet because it waits for an n8n agent
     workflows.close_open_run(session_id, pulse.get("updated_at") or "")
 
 
@@ -2528,47 +2605,42 @@ class AssignBody(BaseModel):
     workflow_id: str
 
 
-class AdvanceBody(BaseModel):
-    delta: int = 1
-
-
-class SendStageBody(BaseModel):
-    # The composed stage is a starting point, not a contract: the operator gets
-    # to say what actually goes in. Omitted (or blank) means send what the
-    # workflow composed.
+class SendWorkflowBody(BaseModel):
+    # The composed prompt is a starting point: the operator gets to say what
+    # actually goes in. Omitted (or blank) means send what was composed.
     prompt: str | None = None
 
 
+def _send_blocked(session_id: str, agent_id: str, found: bool) -> str:
+    """Why this workflow cannot be assigned or sent now, or ""."""
+    if not agent_id:
+        return "This workflow has no n8n agent yet. Pick one on the Workflows page"
+    if grokparser.has_session(session_id) or agyparser.has_conversation(session_id):
+        return "Grok and Antigravity sessions cannot call n8n agents"
+    if found:
+        return ""
+    ls = n8n.listing()
+    if ls["state"] != "online":
+        return f"n8n {ls['state'].replace('_', ' ')}: {ls['error']}"
+    for a in ls["invalid"]:
+        if a["id"] == agent_id:
+            return f"{a['name']} cannot be used: {a['reason']}"
+    return "Not available in n8n: the n8n workflow must be published and tagged agent-os"
+
+
 def _binding_view(session_id: str) -> dict:
-    """Binding plus the prompt the current stage would send. One call, because
-    the panel never wants one without the other."""
+    """Binding plus the prompt a send would type. One call, because the panel
+    never wants one without the other."""
     b = workflows.get_binding(session_id)
-    if b is None:
+    wf = workflows.get_workflow(b["workflow_id"]) if b else None
+    if wf is None:
         return {"bound": False}
-    out = dict(b)
-    out["bound"] = True
-    stage_id = ""
-    wf = workflows.get_workflow(b["workflow_id"])
-    stages = (wf or {}).get("stages", [])
-    if stages:
-        # get_binding() and get_workflow() are two separate locked reads, so
-        # a concurrent PUT that shrinks the workflow between them can leave
-        # stage_index pointing past the stages list actually in hand here.
-        # Clamp against that list, not the one get_binding() saw.
-        idx = min(b["stage_index"], len(stages) - 1)
-        stage_id = stages[idx]["id"]
-        out["stage_index"] = idx
-        out["prompt"] = workflows.compose_stage(b["workflow_id"], idx)
-        found, missing = agents.get_many(stages[idx].get("agent_ids", []))
-        out["stage_agents"] = [a["name"] for a in found]
-        out["missing_agents"] = missing
-    else:
-        out["prompt"] = ""
-        out["stage_agents"] = []
-        out["missing_agents"] = []
-    out["stage_id"] = stage_id
-    out["sent"] = stage_id in b.get("sent", [])
-    return out
+    found, _ = n8n.get_many([wf["agent_id"]] if wf["agent_id"] else [])
+    return {**b, "bound": True,
+            "agent_id": wf["agent_id"],
+            "agent_name": found[0]["name"] if found else "",
+            "prompt": workflows.compose(wf, found[0]) if found else "",
+            "send_blocked": _send_blocked(session_id, wf["agent_id"], bool(found))}
 
 
 @app.get("/api/sessions/{session_id}/workflow")
@@ -2579,7 +2651,7 @@ def api_session_workflow(session_id: str):
 
 @app.get("/api/sessions/{session_id}/workflow/runs")
 def api_workflow_runs(session_id: str):
-    """Every stage this session has actually been sent, newest first."""
+    """Every send into this session, newest first."""
     _settle_runs(session_id)
     return {"session_id": session_id, "runs": workflows.list_runs(session_id)}
 
@@ -2588,6 +2660,13 @@ def api_workflow_runs(session_id: str):
 def api_assign_workflow(session_id: str, body: AssignBody):
     if not _session_exists(session_id):
         raise HTTPException(status_code=404, detail="session not found")
+    wf = workflows.get_workflow(body.workflow_id)
+    if wf is None:
+        raise HTTPException(status_code=404, detail="workflow not found")
+    found, _ = n8n.get_many([wf["agent_id"]] if wf["agent_id"] else [])
+    blocked = _send_blocked(session_id, wf["agent_id"], bool(found))
+    if blocked:
+        raise HTTPException(status_code=409, detail=blocked)
     if workflows.bind(session_id, body.workflow_id) is None:
         raise HTTPException(status_code=404, detail="workflow not found")
     return _binding_view(session_id)
@@ -2600,48 +2679,43 @@ def api_unassign_workflow(session_id: str):
 
 
 @app.post("/api/sessions/{session_id}/workflow/send")
-def api_send_stage(session_id: str, body: SendStageBody | None = None):
-    """Type the current stage's prompt into the live REPL.
+def api_send_workflow(session_id: str, body: SendWorkflowBody | None = None):
+    """Type the workflow's prompt into the live REPL.
 
     Sending is always a button press: assigning a workflow costs nothing, and
-    the operator decides when a stage actually runs — and, with `prompt`, what
-    it says. The run log records which of the two went out.
+    the operator decides when it runs — and, with `prompt`, what it says. The
+    run log records which of the two went out.
     """
     view = _binding_view(session_id)
-    if not view.get("bound"):
+    if not view["bound"]:
         raise HTTPException(status_code=409, detail="no workflow assigned")
-    composed = view.get("prompt") or ""
-    if not composed:
-        raise HTTPException(status_code=409, detail="this workflow has no stages")
+    if view["send_blocked"]:
+        raise HTTPException(status_code=409, detail=view["send_blocked"])
+    composed = view["prompt"]
     text = (body.prompt if body and body.prompt is not None else "") or ""
     edited = bool(text.strip()) and text.strip() != composed.strip()
     prompt = text if text.strip() else composed
-    if len(prompt.encode("utf-8")) > _MAX_STAGE_PROMPT:
-        raise HTTPException(status_code=413, detail="stage prompt too large")
+    if len(prompt.encode("utf-8")) > _MAX_WORKFLOW_PROMPT:
+        raise HTTPException(status_code=413, detail="prompt too large")
 
-    result = tmuxio.say(session_id, prompt)
-    if not result.get("ok"):
-        raise HTTPException(status_code=409, detail=result.get("error", "send failed"))
-    workflows.mark_sent(session_id, view["stage_id"])
+    # Added after the edits, so an edit cannot remove the run id. The run opens
+    # before the send, because a fast session can call an agent straight away.
+    run_id = uuid.uuid4().hex[:12]
+    prompt = (prompt.rstrip() + "\n"
+              + n8n_calls.instructions(run_id, view["agent_id"], view["agent_name"]))
     workflows.start_run(
         session_id,
-        stage_id=view["stage_id"],
-        stage_name=view.get("stage_name", ""),
-        stage_index=view.get("stage_index", 0),
+        run_id=run_id,
+        agent_id=view["agent_id"],
+        agent_name=view["agent_name"],
         model=_session_pulse(session_id).get("model", ""),
-        # Names for the agents that resolved, raw ids for the ones that did
-        # not — the log should show what the prompt was actually built from.
-        agent_ids=view.get("stage_agents", []) + view.get("missing_agents", []),
         chars=len(prompt),
         edited=edited,
     )
-    return _binding_view(session_id)
-
-
-@app.post("/api/sessions/{session_id}/workflow/advance")
-def api_advance_stage(session_id: str, body: AdvanceBody):
-    if workflows.advance(session_id, body.delta) is None:
-        raise HTTPException(status_code=404, detail="no workflow assigned")
+    result = _say_any(session_id, prompt)
+    if not result.get("ok"):
+        workflows.drop_run(session_id, run_id)
+        raise HTTPException(status_code=409, detail=result.get("error", "send failed"))
     return _binding_view(session_id)
 
 

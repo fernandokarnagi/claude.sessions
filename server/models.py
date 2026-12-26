@@ -17,6 +17,7 @@ from __future__ import annotations
 import glob
 import os
 import re
+import subprocess
 import time
 
 SCRIPTS_DIR = os.environ.get(
@@ -24,6 +25,9 @@ SCRIPTS_DIR = os.environ.get(
 
 # `runclaude_base.sh "glm-5.2:cloud" "$SESSION_ID"` and `--model gemma4:12b`.
 _ARG_RE = re.compile(r'runclaude_base\.sh"?\s+"([^"$][^"]*)"')
+# `GO_PROVIDER=llama.cpp "$SCRIPT_DIR/runopencode_base.sh" "Qwen3.5-9B" "$SID"`
+_OPENCODE_RE = re.compile(
+    r'^(?:GO_PROVIDER="?([^"\s]+)"?\s+)?\S*runopencode_base\.sh"?\s+"([^"$]+)"', re.M)
 _MODEL_RE = re.compile(r'--model\s+"?([A-Za-z0-9._:\-]+)"?')
 
 # Names that are Anthropic aliases, not Ollama models — skip.
@@ -78,8 +82,9 @@ def canonical(resolved: str | None) -> str | None:
     return registry().get(resolved.lower())
 
 
-# Helper scripts that aren't a single-model launcher — hide from the picker.
-_NOT_LAUNCHERS = {"base", "ollama"}
+# Scripts that can't resume a session on one model — hide from the picker.
+# `default` opens plain `claude` in the terminal and takes no session id.
+_NOT_LAUNCHERS = {"base", "ollama", "default"}
 
 
 def launchers() -> list[dict]:
@@ -128,18 +133,40 @@ def grok_launchers() -> list[dict]:
 
 
 def opencode_launchers() -> list[dict]:
-    """The runopencode_<x>.sh scripts — opencode tmux launchers.
+    """The runopencode_<x>.sh scripts, one per model.
 
-    opencode resumes a session with `opencode --session <ses_id>`; the script
-    wraps that (tmux name == session id). `runopencode_base.sh` is the shared
-    machinery those wrappers call, not something you can launch on its own, so
-    it's filtered out the same way runclaude_base.sh is.
-    Returns [{key, script}] sorted by key.
+    `runopencode_base.sh` is the shared machinery those wrappers call, not
+    something you can launch on its own, so it's filtered out the same way
+    runclaude_base.sh is. `model` is provider/model, the form a session records.
+    Returns [{key, script, model}] sorted by key.
     """
     out = []
     for path in sorted(glob.glob(os.path.join(SCRIPTS_DIR, "runopencode_*.sh"))):
         key = os.path.basename(path)[len("runopencode_"):-len(".sh")]
         if key in _NOT_LAUNCHERS:
             continue
-        out.append({"key": key, "script": path, "model": "opencode"})
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            m = _OPENCODE_RE.search(fh.read())
+        model = f"{m[1] or 'opencode-go'}/{m[2]}" if m else ""
+        out.append({"key": key, "script": path, "model": model})
     return out
+
+
+def launch(script: str, session_id: str, cwd: str, timeout: int = 150) -> dict:
+    """Resume a session by running its launcher, as a terminal would.
+
+    `script` must come from one of the lists above, never from a request.
+    The tmux launchers (agy, grok) end by attaching to the session, which fails
+    without a terminal, so success is the id they print first, not exit code 0.
+    """
+    try:
+        r = subprocess.run([script, session_id], cwd=cwd, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": f"the launcher did not finish in {timeout}s"}
+    except OSError as e:
+        return {"ok": False, "error": str(e)}
+    if session_id in r.stdout.split():
+        return {"ok": True}
+    lines = r.stderr.strip().splitlines() or [f"the launcher exited with code {r.returncode}"]
+    return {"ok": False, "error": lines[-1].removeprefix("Error: ")}

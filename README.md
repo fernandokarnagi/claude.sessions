@@ -164,98 +164,124 @@ subprocess `cwd` set to the session's project, streaming events back over SSE. P
 
 ---
 
+### Claude Agent SDK sessions
+
+The `runclaude_*.sh` launchers in `~/App/ccoe/` start Claude Code sessions through the Claude Agent SDK, without tmux. The earlier tmux versions are in `~/App/ccoe/archive/` as a backup.
+
+```bash
+cd <project folder>
+~/App/ccoe/runclaude_opus.sh                # asks for the first message
+~/App/ccoe/runclaude_opus.sh <session-id>   # resumes a closed session
+```
+
+The launcher prints the session's Agent OS address. There is no terminal screen: Agent OS shows approvals and questions and sends the answers. `runclaude_default.sh` is the exception: it opens plain `claude` in the terminal. Agent OS itself still uses tmux for the sessions it creates.
+
+To resume an offline session from the browser, open it, press **▶** at the top right, pick the model and press **Start**. Agent OS runs the matching launcher, so no terminal is needed. grok and agy sessions still resume in tmux this way.
+
+- `server/sdk_runner.py` holds the sessions in its own process, so an Agent OS restart does not end them. `server/sdkio.py` talks to it over a Unix socket in `~/.claude_dashboard_sdk/`.
+- The runner removes `ANTHROPIC_*` variables and refuses a login that is not a Claude plan. It never falls back to API billing.
+- A model that is not Claude's runs on the server its launcher sets in `ANTHROPIC_BASE_URL`, with that launcher's `ANTHROPIC_AUTH_TOKEN`. Both are required, and the Claude login is not used. Timeout and token-limit settings in the launcher also apply. Ollama sends `:cloud` prompts to its own cloud.
+- A launcher refuses a session that is open in tmux or a terminal. The archived tmux launchers do not check for SDK sessions, so close the SDK session with Kill first.
+- Relay needs tmux on both ends.
+- Each session start loads `~/.zshrc` afresh (proxy and other variables), as a new terminal window does. A running session keeps the values it started with: kill it and start it again to pick up a change. `ANTHROPIC_*` values in it are always dropped.
+- The runner keeps the code it started with. To reload it, kill its sessions, then run `pkill -f server.sdk_runner`. The next launch starts a new one.
+
+### opencode SDK sessions
+
+The `runopencode_*.sh` launchers work the same way, through opencode's own server (`opencode serve`). The tmux versions are in `~/App/ccoe/archive/`.
+
+```bash
+cd <project folder>
+~/App/ccoe/runopencode_deepseek_flash.sh            # asks for the first message
+~/App/ccoe/runopencode_deepseek_flash.sh <ses_id>   # resumes a closed session
+```
+
+- The runner starts one `opencode serve` process per session, on a random localhost port with a random password. The process ends with its session, or with the runner.
+- opencode's own login and `~/.config/opencode` settings apply, permission rules included. With no `permission` setting, opencode runs most tools without asking.
+- Launchers can set `GO_PROVIDER`, `OPENCODE_BIN` and `OPENCODE_CONFIG`.
+- Reset opens a new opencode session on the same server. Compact takes no instructions.
+- macOS can block opencode from a proxy on the local network. The session then shows `EHOSTUNREACH`. Local Network access is under System Settings → Privacy & Security.
+
 ## Workflows
 
-A **workflow** is a stored blueprint, not a running process: an ordered list of
-stages, each naming the agents that work it. Defining or assigning one never
-spawns a session, routes a hand-off, or auto-advances anything — a human drives
-every step by hand.
+A **workflow** is one n8n agent with a name and optional instructions. Any steps
+the job needs live inside the n8n flow, not in Agent OS. Creating or assigning a
+workflow sends nothing.
 
-- **Agents** come from `~/.claude/agents` — the same markdown files Claude Code
-  itself loads, one definition per agent on the machine. The dashboard reads
-  that folder and never writes it: add, edit, or remove an agent by editing the
-  files. Set `CLAUDE_AGENTS_DIR` to point somewhere else. An agent's frontmatter
-  `name` is its id; a file with no frontmatter is still listed, keyed on its
-  filename.
-- **Stages** — each has a name, a goal, exit criteria, a coordination **mode**,
-  and the agent ids assigned to it. An id whose file has since been renamed or
-  deleted is kept, flagged in the editor, and named in the composed prompt
-  rather than silently dropped.
+On the Workflows page, pick the agent from the list and save. The instructions
+tell the session what to send to the agent and what to do with the result. If
+they are empty, the session sends the relevant text and shows the result. An
+agent that n8n no longer lists is kept and flagged. Until it is published again
+or another one is picked, the workflow cannot be assigned, and Send is blocked
+in sessions that already have it. See [n8n agents](#n8n-agents) for setup and the
+rules a flow must meet.
 
-### Coordination modes
+### Using a workflow in a session
 
-Mode is set per stage, not per workflow — a real procedure researches in
-parallel and then writes solo. Sending a stage composes it into one markdown
-prompt; the mode decides the line that tells the session how its agents work
-together:
+**🧩 Assign workflow** on the session page (`/session.html?id=…`) links one
+workflow to the session. Assigning another replaces it. A `/clear` keeps the
+link.
 
-| Mode | What it renders |
-|------|------------------|
-| `solo` (default) | One agent runs the stage alone. |
-| `coordinator` | The first agent leads and delegates to the rest; it owns the final answer. |
-| `handoff` | Agents run in listed order, each taking the previous agent's output as its input. |
-| `parallel` | All agents work the same input independently; merge the results at the end. |
-
-### Assigning and driving a workflow
-
-Assign a workflow to a session from its detail page (`/session.html?id=…`):
-the **🧩 Assign workflow** button in the header row opens the list. This creates a
-**binding**: which workflow, which stage index, nothing more. One workflow per
-session; assigning a new one replaces the binding.
-
-From there, everything is manual, one stage at a time:
-
-- **▶ Send stage** composes the current stage's prompt (goal, exit criteria,
-  the mode sentence, and each participating agent's description and prompt) and
-  opens it in an editor. Edit it or send it as composed; either way it goes into
-  the session's live tmux pane as one bracketed paste, the same as typing it
-  yourself. An edit applies to that send only — the blueprint is untouched.
-- **✓ Advance** moves the stage pointer forward. It does not send anything.
-- **🕘 Runs** is the log of what this session was actually sent: which stage,
-  which model answered, which agents took part, when it started, and how long
-  the turn took. A run closes when the transcript stops moving, so the duration
-  is the session's own, not the dashboard's polling interval. Sending again
-  while a turn is in flight marks the earlier run `superseded`.
-
-Sending never advances the pointer; advancing never sends a prompt. A `/clear`
-on a bound session carries the binding onto the new session id, so the
-workflow and stage survive.
+- **▶ Send** opens the composed prompt. Edit it or send it as it is. It goes into
+  the live session as one paste. An edit applies to that send only. Agent OS adds
+  the command for calling the agent after the edit.
+- **📄 Prompt** shows the same text without sending it.
+- **🕘 Runs** lists each send: agent, model, start time and duration. Sending
+  again while a run is open marks the earlier run `superseded`.
 
 ### YAML import / export
 
-Workflows export to a small YAML file you can review, diff, and keep in git.
-Importing always creates a **new** workflow — it never overwrites one that
-already exists. Ids are optional on import, and the two kinds are filled in
-differently when left blank: a stage id is the next free `s<n>` — `s1`, `s2`, …
-— which owes nothing to the stage's name. Stage numbers are never recycled,
-because a binding remembers by id which stages it has already sent. The file
-carries stages only; agents are referenced by id and resolved against
-`~/.claude/agents` on whichever machine reads it. An `agents:` block from a file
-written before the central roster is ignored, not rejected.
+Import always creates a **new** workflow. An agent id belongs to one n8n
+instance, so pick the agent again after importing a file from another machine. A
+file that uses `stages` is from an older version and is refused.
 
 ```yaml
-title: Feature delivery
-description: Design, implement, and review one feature end to end.
-stages:
-  - id: s1
-    name: Design
-    goal: Agree on the approach before touching code.
-    mode: solo
-    agent_ids: [architect]
-    exit_criteria: A short written plan exists.
-  - id: s2
-    name: Build
-    goal: Implement the plan.
-    mode: solo
-    agent_ids: [builder]
-    exit_criteria: Tests pass locally.
-  - id: s3
-    name: Review
-    goal: Catch problems before merge.
-    mode: handoff
-    agent_ids: [builder, reviewer]
-    exit_criteria: Reviewer approves or lists required changes.
+title: Check requirement
+agent_id: "n8n:<workflow id>"
+instructions: Check docs/requirement.md, then list the gaps.
 ```
+
+### n8n agents
+
+n8n runs in Docker on this machine, on `127.0.0.1:5678` only.
+
+```bash
+deploy/n8n/start.sh     # start, wait until ready, print the address
+deploy/n8n/stop.sh      # stop; flows, credentials and history stay
+```
+
+Setup:
+
+1. Create `deploy/n8n/.env` (mode 600) with `N8N_ENCRYPTION_KEY`. Keep a copy in
+   a password manager: without it, saved n8n credentials cannot be read.
+2. Create the n8n account, then an API key with the scopes to list and read
+   workflows and tags.
+3. Create `server/.n8n.json` (mode 600) with `base_url`, `api_key`,
+   `webhook_header` and `webhook_secret`. The last two match the Header Auth
+   credential in n8n. Only a localhost `base_url` is accepted.
+
+Both files are gitignored.
+
+A flow is listed as an agent when it is published, has the tag `agent-os`, and
+has exactly one Webhook node: POST, Header Auth, a fixed path, and a response
+through "Respond to Webhook". The workflow's own description in n8n says what
+the agent does. Agent OS shows it and puts it in the prompt; a flow without one
+cannot be used. The agent receives `{"call_id", "input"}` and returns `{"status", "output"}`, where status is
+`done`, `blocked` or `failed`. A flow that breaks a rule shows greyed out with
+the reason.
+
+A session calls an agent with `scripts/n8n-agent`, and the workflow prompt gives it
+the exact commands. The session page then shows the full input with **Approve**,
+**Edit** and **Reject**. Nothing reaches n8n before approval, and yolo cannot
+approve. When all calls of the run finish, Agent OS types a short notice and
+the session fetches the results.
+
+Limits: 32 KB in, 64 KB out, 120 seconds, no retries. A pending call expires
+after 24 hours. Claude Code and opencode sessions are supported; Send is blocked
+in Grok and Antigravity.
+
+Approval guards against mistakes and yolo, not against a hostile process: Agent
+OS has no login, so any process on this machine can call its API.
 
 ---
 
@@ -304,7 +330,7 @@ claude.sessions/
 - `server/.web_sessions.json` — per-session mtime of the last web-driven turn (WEB/CLI origin).
 - `server/.title_overrides.json` — your custom session titles.
 - `server/.waiting_summaries.json` — cached "what's expected" summaries.
-- `server/.workflows.json` — workflow blueprints (stages) plus their per-session bindings and stage run logs.
+- `server/.workflows.json` — workflows (name, n8n agent, instructions) plus their per-session bindings and run logs.
 - `server/.search.db` — the full-text index. Derived from the transcripts; delete it to rebuild.
 
 These hold per-user runtime data. Back them up if you want to preserve renames across machines.
