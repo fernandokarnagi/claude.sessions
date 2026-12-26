@@ -87,6 +87,28 @@ def test_sessions_keep_claude_codes_own_system_prompt():
     asyncio.run(go())
 
 
+def reply(s, nums, text):
+    """Answer the prompt that is showing, as the page does."""
+    s.answer(nums, text, (s.state()["prompt"] or {}).get("id", ""))
+
+
+def test_an_answer_only_reaches_the_prompt_it_was_given_for():
+    async def go():
+        s = await live()
+        first = await ask(s, "Bash", {"command": "ls"})
+        seen = s.state()["prompt"]["id"]
+        second = await ask(s, "Bash", {"command": "rm -rf build"})
+        first.cancel()                         # closes while the operator reads it
+        await asyncio.gather(first, return_exceptions=True)
+        for gate in (seen, ""):
+            with pytest.raises(HTTPException):
+                s.answer([1], "", gate)
+        assert not second.done() and "rm -rf" in s.state()["prompt"]["context"]
+        reply(s, [1], "")
+        assert isinstance(await second, PermissionResultAllow)
+    asyncio.run(go())
+
+
 def test_bash_gate_is_one_yolo_can_approve():
     async def go():
         s = await live()
@@ -96,7 +118,7 @@ def test_bash_gate_is_one_yolo_can_approve():
         assert not autonomy.is_choice(p)
         yes = autonomy._affirmative(p)
         assert (yes["num"] if isinstance(yes, dict) else yes) == 1
-        s.answer([1], "")
+        reply(s, [1], "")
         assert s.state()["prompt"] is None
         r = await t
         assert isinstance(r, PermissionResultAllow) and r.updated_permissions is None
@@ -107,12 +129,12 @@ def test_no_with_guidance_goes_on_and_a_bare_no_stops_the_turn():
     async def go():
         s = await live()
         t = await ask(s, "Write", {"file_path": "a", "content": "b"})
-        s.answer([2], "use b.txt")
+        reply(s, [2], "use b.txt")
         r = await t
         assert isinstance(r, PermissionResultDeny)
         assert (r.message, r.interrupt) == ("use b.txt", False)
         t = await ask(s, "Write", {"file_path": "a", "content": "b"})
-        s.answer([2], "")
+        reply(s, [2], "")
         assert (await t).interrupt is True
     asyncio.run(go())
 
@@ -124,7 +146,7 @@ def test_dont_ask_again_applies_the_suggested_rules():
         sug = types.SimpleNamespace(rules=[rule])
         t = await ask(s, "Bash", {"command": "ls"}, [sug])
         assert "Bash(ls:*)" in s.state()["prompt"]["options"][1]["label"]
-        s.answer([2], "")
+        reply(s, [2], "")
         assert (await t).updated_permissions == [sug]
     asyncio.run(go())
 
@@ -132,6 +154,15 @@ def test_dont_ask_again_applies_the_suggested_rules():
 def test_long_input_says_how_much_is_hidden():
     p = sdk_runner.tool_prompt("Bash", {"command": "x" * 9000}, [])
     assert "more characters not shown" in p["context"]
+
+
+def test_auto_safe_leaves_a_cut_prompt_to_a_human():
+    def level(name, n):
+        return autonomy.decide(name, sdk_runner.tool_prompt(
+            "Read", {"file_path": "a" * n, "x": "; rm -rf /"}, []))
+    short = sdk_runner.tool_prompt("Read", {"file_path": "a"}, [])
+    assert autonomy.decide("auto-safe", short) == 1
+    assert level("auto-safe", 9000) is None and level("yolo", 9000) == 1
 
 
 def test_questions_are_asked_one_by_one_and_left_to_a_human():
@@ -142,12 +173,12 @@ def test_questions_are_asked_one_by_one_and_left_to_a_human():
         p = s.state()["prompt"]
         assert autonomy.is_choice(p) and p["options"][0]["label"] == "Red — warm"
         with pytest.raises(HTTPException):
-            s.answer([3], " ")                 # free text row with no text
-        s.answer([3], "Green")
+            reply(s, [3], " ")                 # free text row with no text
+        reply(s, [3], "Green")
         await asyncio.sleep(0.01)
         p = s.state()["prompt"]
         assert p["multi"] and autonomy.is_choice(p)
-        s.answer([1, 2], "")
+        reply(s, [1, 2], "")
         assert (await t).updated_input["answers"] == {
             "Which colour?": "Green", "Which sizes?": "Red, Blue"}
     asyncio.run(go())
@@ -157,11 +188,11 @@ def test_answers_that_match_nothing_are_refused():
     async def go():
         s = await live()
         with pytest.raises(HTTPException):
-            s.answer([1], "")
+            reply(s, [1], "")
         t = await ask(s, "Bash", {"command": "ls"})
         for bad in ([9], [], [1, 2]):
             with pytest.raises(HTTPException):
-                s.answer(bad, "")
+                reply(s, bad, "")
         t.cancel()                             # what an interrupt does
         await asyncio.gather(t, return_exceptions=True)
         assert s.gates == []
@@ -360,15 +391,15 @@ def test_opencode_gates_go_back_as_replies(opencode):
             await asyncio.sleep(0.01)
             p = s.state()["prompt"]
             assert "ls /x" in p["context"] and not autonomy.is_choice(p)
-            s.answer(nums, text)
+            reply(s, nums, text)
             await asyncio.sleep(0.1)
         oc_event(s, "question.asked", id="que_1", sessionID="ses_1", questions=[
             QUESTION, {**QUESTION, "question": "Sizes?", "multiple": True}])
         await asyncio.sleep(0.01)
-        s.answer([3], "Green")
+        reply(s, [3], "Green")
         await asyncio.sleep(0.01)
         assert s.state()["prompt"]["multi"]
-        s.answer([1, 2], "")
+        reply(s, [1, 2], "")
         await asyncio.sleep(0.1)
         await sdk_runner.stop("ses_1")
         assert s.proc.returncode is not None and not sdk_runner.SESSIONS
@@ -458,8 +489,8 @@ def test_tmuxio_hands_sdk_sessions_to_the_runner(sdk_live):
     assert tmuxio.tmux_sessions() == {"sdk1"}
     assert tmuxio.pending_ids() == {"sdk1"} and tmuxio.error_lines() == {"sdk1": "boom"}
     tmuxio.say("sdk1", "hi")
-    tmuxio.answer("sdk1", 1)
-    tmuxio.answer_multi("sdk1", [1, 2])
+    tmuxio.answer("sdk1", 1, gate_id="g1")
+    tmuxio.answer_multi("sdk1", [1, 2], gate_id="g1")
     tmuxio.interrupt("sdk1")
     tmuxio.compact("sdk1", "keep names")
     tmuxio.reset("sdk1", None)
@@ -467,22 +498,22 @@ def test_tmuxio_hands_sdk_sessions_to_the_runner(sdk_live):
     tmuxio.kill("sdk1")
     assert sdk_live == [
         ("/sdk1/say", {"text": "hi"}),
-        ("/sdk1/answer", {"nums": [1], "text": ""}),
-        ("/sdk1/answer", {"nums": [1, 2], "text": ""}),
+        ("/sdk1/answer", {"nums": [1], "text": "", "gate": "g1"}),
+        ("/sdk1/answer", {"nums": [1, 2], "text": "", "gate": "g1"}),
         ("/sdk1/interrupt", None),
         ("/sdk1/say", {"text": "/compact keep names"}),
         ("/sdk1/reset", None), ("/sdk1/usage", None), ("/sdk1/stop", None)]
     sdk_live.clear()
     assert tmuxio.opencode_pending("sdk1") and tmuxio.opencode_working("sdk1") is False
     tmuxio.opencode_say("sdk1", "hi")
-    tmuxio.opencode_answer("sdk1", 3, "use rg")
-    tmuxio.opencode_answer_multi("sdk1", [1, 2])
+    tmuxio.opencode_answer("sdk1", 3, "use rg", gate_id="g1")
+    tmuxio.opencode_answer_multi("sdk1", [1, 2], gate_id="g1")
     tmuxio.opencode_compact("sdk1")
     tmuxio.opencode_reset("sdk1", "/tmp", "a/b")
     assert sdk_live == [
         ("/sdk1/say", {"text": "hi"}),
-        ("/sdk1/answer", {"nums": [3], "text": "use rg"}),
-        ("/sdk1/answer", {"nums": [1, 2], "text": ""}),
+        ("/sdk1/answer", {"nums": [3], "text": "use rg", "gate": "g1"}),
+        ("/sdk1/answer", {"nums": [1, 2], "text": "", "gate": "g1"}),
         ("/sdk1/say", {"text": "/compact"}), ("/sdk1/reset", None)]
     assert "relay needs tmux" in tmuxio.relay("other", "sdk1", "hi")["error"]
 

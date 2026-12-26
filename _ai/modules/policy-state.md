@@ -9,7 +9,7 @@ Each module owns one gitignored JSON file beside the server.
 
 | Module | File | Job |
 |---|---|---|
-| `autonomy.py` | `.autonomy.json` | manual / auto-safe / yolo per session; background watcher is the single authority that auto-answers gates. The dashboard hides a gate the watcher is about to answer (`will_answer`) and shows it if it is still up after 10 s. |
+| `autonomy.py` | `.autonomy.json` | manual / auto-safe / yolo per session; background watcher is the single authority that auto-answers gates. The dashboard hides a gate the watcher is about to answer (`will_answer`) and shows it if it is still up after 10 s. auto-safe leaves a prompt with a cut preview to the operator. |
 | `budgets.py` | | Dollar caps per session and fleet; over cap forces `manual`, never kills. |
 | `registry.py` | `.web_sessions.json` | Web vs CLI origin by last web-turn mtime. |
 | `overrides.py` | `.title_overrides.json` | Custom titles. |

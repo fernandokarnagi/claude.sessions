@@ -1570,7 +1570,7 @@ def _opencode_follow_up(session_id: str, label: str, text: Optional[str],
 
 
 def opencode_answer(session_id: str, choice: int, text: Optional[str] = None,
-                    tries: int = 3) -> dict:
+                    tries: int = 3, gate_id: str = "") -> dict:
     """Answer a live opencode gate by option number (1-based, left to right).
 
     The gate is three dialogs, not one. "Allow once" answers the request, but
@@ -1583,7 +1583,7 @@ def opencode_answer(session_id: str, choice: int, text: Optional[str] = None,
     option 2 dismisses the question.
     """
     if sdkio.has(session_id):
-        return sdkio.answer(session_id, [choice], text or "")
+        return sdkio.answer(session_id, [choice], text or "", gate_id)
     gate = opencode_pending(session_id)
     if gate is None:
         return {"ok": False, "error": "no opencode permission gate on screen"}
@@ -1609,7 +1609,7 @@ def opencode_answer(session_id: str, choice: int, text: Optional[str] = None,
 
 
 def opencode_answer_multi(session_id: str, nums: list[int],
-                          timeout: float = 8.0) -> dict:
+                          timeout: float = 8.0, gate_id: str = "") -> dict:
     """Tick `nums` on a live opencode checkbox question, then move it along.
 
     `nums` are the rows whose state must change, since the digit is a toggle —
@@ -1620,7 +1620,7 @@ def opencode_answer_multi(session_id: str, nums: list[int],
     instead, it leaves it standing for the board to show.
     """
     if sdkio.has(session_id):
-        return sdkio.answer(session_id, nums)
+        return sdkio.answer(session_id, nums, gate=gate_id)
     ask = opencode_pending(session_id)
     if ask is None:
         return {"ok": False, "error": "no opencode question on screen"}
@@ -1848,7 +1848,7 @@ def prompt_sig(prompt: Optional[dict]) -> str:
 
 
 def answer(session_id: str, choice: int, text: str = "",
-           verify: float = 4.0) -> dict:
+           verify: float = 4.0, gate_id: str = "") -> dict:
     """Answer a live permission prompt by selecting option `choice`.
 
     Sends the digit then Enter into the live pane (matches Claude Code's menu).
@@ -1861,9 +1861,11 @@ def answer(session_id: str, choice: int, text: str = "",
     session sit on an unanswered gate forever: the watcher recorded the gate as
     handled and never tried again. So wait for the gate to actually go (or be
     replaced) and report honestly if it doesn't. `verify=0` skips the wait.
+
+    `gate_id` is the prompt's own id. Only SDK sessions have one.
     """
     if sdkio.has(session_id):
-        return sdkio.answer(session_id, [choice], text)
+        return sdkio.answer(session_id, [choice], text, gate_id)
     screen = capture_pane(session_id)
     if screen is None:
         return {"ok": False, "error": "no live tmux session"}
@@ -1922,7 +1924,8 @@ def _pointer_and_submit(screen: str) -> tuple[int, int]:
     return min(ptrs, key=lambda i: abs(i - submit)), submit
 
 
-def answer_multi(session_id: str, nums: list[int], timeout: float = 8.0) -> dict:
+def answer_multi(session_id: str, nums: list[int], timeout: float = 8.0,
+                 gate_id: str = "") -> dict:
     """Answer a multi-select (checkbox) question by ticking `nums` then Submit.
 
     Claude Code's multiSelect widget: a digit toggles that checkbox and leaves
@@ -1931,7 +1934,7 @@ def answer_multi(session_id: str, nums: list[int], timeout: float = 8.0) -> dict
     option 1 commits. Verified against a live widget.
     """
     if sdkio.has(session_id):
-        return sdkio.answer(session_id, nums)
+        return sdkio.answer(session_id, nums, gate=gate_id)
     screen = capture_pane(session_id, history=0)
     if screen is None:
         return {"ok": False, "error": "no live tmux session"}

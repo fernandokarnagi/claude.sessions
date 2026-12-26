@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -241,6 +242,8 @@ def notice(call_ids: list[str]) -> str:
 
 def instructions(run_id: str, agent_id: str, agent_name: str) -> str:
     """The part of a prompt that Agent OS adds after the operator's edits."""
+    # Random, so no line of the input can end the heredoc and run as shell.
+    end = f"N8N_{secrets.token_hex(8)}"
     return f"""
 ## Calling {agent_name}
 
@@ -249,9 +252,9 @@ Put everything it needs in the input. Leave out secrets and personal data.
 
 Start the call:
 
-    '{SCRIPT}' run {run_id} {agent_id} <<'N8N_INPUT'
+    '{SCRIPT}' run {run_id} {agent_id} <<'{end}'
     the input
-    N8N_INPUT
+    {end}
 
 The operator approves every call in Agent OS. After starting the call, end the
 turn. Do not poll. A notice arrives when it finishes. Then fetch the result:

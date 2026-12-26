@@ -1981,6 +1981,7 @@ def api_say(session_id: str, body: SayBody):
 class AnswerBody(BaseModel):
     choice: int
     text: str = ""
+    gate: str = ""                     # prompt id, on SDK sessions
 
 
 @app.post("/api/sessions/{session_id}/answer")
@@ -1998,11 +1999,11 @@ def api_answer(session_id: str, body: AnswerBody):
     choice number is mapped back to that key. `text` fills the free-text row.
     """
     if opencodeparser.has_session(session_id):
-        result = tmuxio.opencode_answer(session_id, body.choice, body.text)
+        result = tmuxio.opencode_answer(session_id, body.choice, body.text, gate_id=body.gate)
     elif grokparser.has_session(session_id):
         result = tmuxio.grok_answer(session_id, body.choice, body.text)
     else:
-        result = tmuxio.answer(session_id, body.choice, body.text)
+        result = tmuxio.answer(session_id, body.choice, body.text, gate_id=body.gate)
     if not result.get("ok"):
         raise HTTPException(status_code=409, detail=result.get("error", "answer failed"))
     return result
@@ -2010,6 +2011,7 @@ def api_answer(session_id: str, body: AnswerBody):
 
 class AnswerMultiBody(BaseModel):
     nums: list[int] = []
+    gate: str = ""
 
 
 @app.post("/api/sessions/{session_id}/answer-multi")
@@ -2023,9 +2025,9 @@ def api_answer_multi(session_id: str, body: AnswerMultiBody):
     Tab instead carries the wizard to its Review page, so it gets its own path.
     """
     if opencodeparser.has_session(session_id):
-        result = tmuxio.opencode_answer_multi(session_id, body.nums)
+        result = tmuxio.opencode_answer_multi(session_id, body.nums, gate_id=body.gate)
     else:
-        result = tmuxio.answer_multi(session_id, body.nums)
+        result = tmuxio.answer_multi(session_id, body.nums, gate_id=body.gate)
     if not result.get("ok"):
         raise HTTPException(status_code=409, detail=result.get("error", "answer failed"))
     return result

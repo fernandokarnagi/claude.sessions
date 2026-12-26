@@ -101,7 +101,7 @@ def tool_prompt(tool: str, inp: dict, rules: list[str], no: str = _NO) -> dict:
         body = f"{tool}\n\n" + "\n".join(
             f"{k}: {v if isinstance(v, str) else json.dumps(v)}" for k, v in inp.items())
     if len(body) > _PREVIEW_MAX:
-        body = body[:_PREVIEW_MAX] + f"\n… {len(body) - _PREVIEW_MAX} more characters not shown"
+        body = body[:_PREVIEW_MAX] + f"\n… {len(body) - _PREVIEW_MAX} {sdkio.CUT}"
     labels = ["Yes"]
     if rules:
         labels.append("Yes, and don't ask again for: " + ", ".join(rules))
@@ -163,7 +163,7 @@ class _Live:
             print(f"[sdk] {self.id[:8]} closed", flush=True)
 
     async def _ask(self, prompt: dict, rid: str = "") -> dict:
-        gate = {"prompt": prompt, "rid": rid,
+        gate = {"prompt": {**prompt, "id": secrets.token_hex(8)}, "rid": rid,
                 "fut": asyncio.get_running_loop().create_future()}
         self.gates.append(gate)
         try:
@@ -176,10 +176,11 @@ class _Live:
         return [a["text"]] if a["text"] else [
             q["options"][n - 1]["label"] for n in a["nums"] if n <= len(q["options"])]
 
-    def answer(self, nums: list[int], text: str) -> None:
-        gate = next((g for g in self.gates if not g["fut"].done()), None)
+    def answer(self, nums: list[int], text: str, gate_id: str) -> None:
+        gate = next((g for g in self.gates
+                     if not g["fut"].done() and g["prompt"]["id"] == gate_id), None)
         if gate is None:
-            raise HTTPException(409, "no prompt is waiting")
+            raise HTTPException(409, "that prompt is no longer waiting")
         p = gate["prompt"]
         if any(n not in [o["num"] for o in p["options"]] for n in nums) or (
                 len(nums) != 1 and not p.get("multi")):
@@ -532,6 +533,7 @@ class Text(BaseModel):
 class Answer(BaseModel):
     nums: list[int]
     text: str = ""
+    gate: str = ""
 
 
 @api.get("/state")
@@ -593,7 +595,7 @@ async def say(sid: str, b: Text):
 
 @api.post("/{sid}/answer")
 async def answer(sid: str, b: Answer):
-    _get(sid).answer(b.nums, b.text)
+    _get(sid).answer(b.nums, b.text, b.gate)
     return {"ok": True}
 
 

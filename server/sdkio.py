@@ -108,8 +108,14 @@ def say(sid: str, text: str) -> dict:
     return _post(f"/{sid}/say", {"text": text})
 
 
-def answer(sid: str, nums: list[int], text: str = "") -> dict:
-    return _post(f"/{sid}/answer", {"nums": nums, "text": text})
+# Ends a prompt preview that was cut. autonomy looks for it: a rule must not
+# approve text it has not seen.
+CUT = "more characters not shown"
+
+
+def answer(sid: str, nums: list[int], text: str = "", gate: str = "") -> dict:
+    """`gate` is the id of the prompt that was read, so no other one gets the answer."""
+    return _post(f"/{sid}/answer", {"nums": nums, "text": text, "gate": gate})
 
 
 def interrupt(sid: str) -> dict:

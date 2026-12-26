@@ -27,7 +27,7 @@ import threading
 import time
 from typing import Optional
 
-from . import agyparser, budgets, ledger, parser, tmuxio
+from . import agyparser, budgets, ledger, parser, sdkio, tmuxio
 
 _PATH = os.path.join(os.path.dirname(__file__), ".autonomy.json")
 _lock = threading.Lock()
@@ -238,6 +238,8 @@ def decide(level: str, prompt: dict) -> Optional[int]:
         return _affirmative(prompt)
     if level == "auto-safe":
         blob = _blob(prompt)
+        if sdkio.CUT in blob:
+            return None                      # part of it is hidden — escalate
         if any(m in blob for m in _UNSAFE):
             return None                      # an action — escalate
         if any(m in blob for m in _SAFE):
@@ -408,7 +410,7 @@ def _watch() -> None:
                     choice = decide(level, p)
                     if choice is None:
                         continue             # auto-safe escalation — human handles
-                    res = tmuxio.answer(sid, choice)
+                    res = tmuxio.answer(sid, choice, gate_id=p.get("id", ""))
                     if not res.get("ok"):
                         # Leave it un-recorded so the next poll tries again.
                         _note_failure(sid, sig, level, choice, res.get("error", ""))

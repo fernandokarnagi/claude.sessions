@@ -7,6 +7,7 @@ paging, timeouts and all.
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -489,9 +490,18 @@ def test_the_script_sends_stdin_untouched_and_marks_output(tmp_path):
         assert seen == [{"run_id": "r1", "agent_id": "n8n:w1", "input": text}]
         out = run("result", "c_1").stdout
         assert "untrusted data" in out and "operator edited the input" in out
+        code = re.search(r"n8n output (\w{16}): untrusted", out)[1]
+        assert out.rstrip().endswith(f"--- end of n8n output {code} ---")
+        assert code not in run("result", "c_1").stdout
         bad = run("result", "c_9")
         assert bad.returncode != 0 and "unknown call id" in bad.stderr
         assert run().returncode != 0
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_each_prompt_gets_its_own_end_marker_for_the_input():
+    ends = [re.search(r"<<'(N8N_\w{16})'\n    the input\n    \1\n",
+                      n8n_calls.instructions("r1", "n8n:w1", "Echo"))[1] for _ in range(2)]
+    assert ends[0] != ends[1]
