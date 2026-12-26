@@ -1,7 +1,7 @@
 // Coloured popup, top right, run by notify.py:
-//   osascript -l JavaScript alert.js <title> <text> <rrggbb> <slot> <seconds>
+//   osascript -l JavaScript alert.js <title> <text> <rrggbb> <slot> <seconds> <url>
 // macOS draws its own notifications and gives no control over their colour.
-// It never takes keyboard focus. The ✕ closes it, and so does a swipe to the
+// It never takes keyboard focus. A click opens <url> in Chrome. The ✕ closes it, and so does a swipe to the
 // right: two fingers on the trackpad, or a drag with the mouse.
 ObjC.import("AppKit");
 
@@ -14,8 +14,35 @@ function label(text, size, bold, rect) {
   return l;
 }
 
+// Use the Agent OS tab that is already open and show the To-do page (url) in it.
+// A tab already on To-do goes first and is not reloaded. No tab: open a new one.
+function openPage(url) {
+  const [site, query] = url.split("/session.html?");    // query: from=attention
+  const ours = (u) => u.replace("//localhost:", "//127.0.0.1:").startsWith(site + "/");
+  const todo = (u) => ours(u) && u.split("#")[0].split(/[?&]/).includes(query);
+  try {
+    const chrome = Application("Google Chrome");
+    if (chrome.running()) {
+      const wins = chrome.windows().map((w) => [w, w.tabs.url()]);
+      for (const match of [todo, ours]) {
+        for (const [w, urls] of wins) {
+          const i = urls.findIndex(match);
+          if (i < 0) continue;
+          if (match === ours) w.tabs[i].url = url;
+          w.activeTabIndex = i + 1;
+          if (w.minimized()) w.minimized = false;
+          w.index = 1;
+          chrome.activate();
+          return;
+        }
+      }
+    }
+  } catch (e) { /* not allowed to control Chrome: a new tab still works */ }
+  $.NSTask.launchedTaskWithLaunchPathArguments("/usr/bin/open", $(["-a", "Google Chrome", url])).waitUntilExit;
+}
+
 function run(argv) {
-  const [title, text, hex, slot, seconds] = argv;
+  const [title, text, hex, slot, seconds, url] = argv;
   const W = 400, H = 92, GAP = 12;
   const app = $.NSApplication.sharedApplication;
   app.setActivationPolicy(1);                           // accessory: no Dock icon
@@ -49,7 +76,7 @@ function run(argv) {
 
   const x0 = rect.origin.x, y0 = rect.origin.y;
   const SWIPE = 80;                                     // points to the right that close it
-  let moved = 0, grab = null;
+  let moved = 0, grab = null, click = false;
   const place = (dx) => {
     moved = Math.max(0, dx);
     win.setFrameOrigin($.NSMakePoint(x0 + moved, y0));
@@ -69,10 +96,14 @@ function run(argv) {
       const at = e.locationInWindow;
       if (at.x >= W - 44 && at.y >= H - 44) break;      // on the ✕
       grab = at.x + win.frame.origin.x;
+      click = true;
     } else if (type === 6 && grab !== null) {           // dragged
-      place(e.locationInWindow.x + win.frame.origin.x - grab);
+      const dx = e.locationInWindow.x + win.frame.origin.x - grab;
+      if (Math.abs(dx) > 4) click = false;              // a drag, not a shaky click
+      place(dx);
     } else if (type === 2 && grab !== null) {           // mouse up
       grab = null;
+      if (click) { win.orderOut(null); openPage(url); break; }
       if (release()) break;
     } else if (type === 22) {                           // two-finger scroll
       const phase = Number(e.phase);                    // 0: wheel mouse or after-glide

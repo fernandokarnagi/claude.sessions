@@ -68,7 +68,7 @@ pytest), and starts uvicorn. Open the URL in your browser. Stop with **Ctrl+C**.
 - **Mac alerts**: a coloured popup with a sound, top right, when a live session stops working and
   waits (finished, needs an answer, or stopped on an error). The server sends it, so no
   browser tab is needed. It stays quiet only while the browser is the front app and shows an
-  Agent OS page. It arrives 5 to 10 s after the session stops, stays 5 s and closes with the ✕ or a swipe to the right. Green: finished. Orange: needs an answer.
+  Agent OS page. It arrives 5 to 10 s after the session stops, stays 5 s. A click opens the To-do page in the Agent OS tab in Chrome (a new tab if there is none). It closes with the ✕ or a swipe to the right. Green: finished. Orange: needs an answer.
   Red: error. Off with `AGENTOS_NOTIFY=0`.
 - **Show 10 / 25 / 50 / All** selector, sorted by most-recent activity.
 - **⚠ Needs attention** toggle — filter to only sessions waiting on you (WAITING / SITTING /

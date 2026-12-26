@@ -22,6 +22,7 @@ from . import events, parser
 POLL_SECS = 5.0
 SHOW_SECS = 5
 ALERT_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "alert.js")
+TODO_URL = f"http://127.0.0.1:{os.environ.get('PORT', '8765')}/session.html?from=attention"
 WORKING = {"THINKING", parser.DELEGATING}
 BROWSERS = ("com.google.chrome", "com.apple.safari", "com.microsoft.edgemac",
             "org.mozilla.firefox", "com.brave.browser", "company.thebrowser.")
@@ -69,7 +70,7 @@ def colour(s: dict) -> str:
 
 
 def show(title: str, text: str, hex_colour: str) -> None:
-    """Open the popup and return at once; it closes itself."""
+    """Open the popup and return at once; it closes itself. A click opens To-do."""
     for slot, p in list(_popups.items()):
         if p.poll() is not None:
             if p.returncode:
@@ -80,7 +81,7 @@ def show(title: str, text: str, hex_colour: str) -> None:
     # untrusted and must not be able to run code.
     _popups[slot] = subprocess.Popen(
         ["osascript", "-l", "JavaScript", ALERT_JS, title, text, hex_colour,
-         str(slot), str(SHOW_SECS)],
+         str(slot), str(SHOW_SECS), TODO_URL],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

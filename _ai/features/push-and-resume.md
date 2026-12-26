@@ -28,7 +28,7 @@ updated: 2026-12-05
 Tests: `tests/test_resume_events.py`. Related: [[modules/write-plane]], [[modules/edges]].
 
 ## Mac alerts (`server/notify.py`)
-- Every 5 s it reads the `api_triage` list. THINKING or DELEGATING followed by WAITING on two sweeps in a row shows one popup (`server/alert.js`, run by `osascript`): green finished, orange needs an answer, red error. 5 s. The ✕ or a swipe to the right (trackpad or mouse drag) closes it.
+- Every 5 s it reads the `api_triage` list. THINKING or DELEGATING followed by WAITING on two sweeps in a row shows one popup (`server/alert.js`, run by `osascript`): green finished, orange needs an answer, red error. 5 s. A click shows To-do in the open Agent OS tab in Chrome, or in a new tab if there is none. The ✕ or a swipe to the right (trackpad or mouse drag) closes it.
 - It is not a macOS notification, because macOS gives no control over their colour. So it ignores Do Not Disturb and leaves nothing in Notification Center.
 - Prompts autonomy will answer count as THINKING, so they send no alert.
 - No alert while the user looks at an Agent OS page. That needs both: an open `/api/events` stream (a hidden tab closes its stream) and a browser as the front app (`lsappinfo`). The stream alone is not enough: Chrome counts a page as visible when another app is in front.

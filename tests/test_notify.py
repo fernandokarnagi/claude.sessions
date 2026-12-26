@@ -62,6 +62,7 @@ def test_popups_take_free_places_and_text_stays_an_argument(monkeypatch):
         notify.show(evil, "text", "15803D")
     assert sorted(notify._popups) == [0, 1, 2]
     assert notify._popups[0].cmd[:5] == ["osascript", "-l", "JavaScript", notify.ALERT_JS, evil]
+    assert notify._popups[0].cmd[-1] == notify.TODO_URL
     notify._popups[1].returncode = 0           # closed: its place is free again
     old = notify._popups[2]
     notify.show("b", "text", "15803D")
