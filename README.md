@@ -65,6 +65,10 @@ pytest), and starts uvicorn. Open the URL in your browser. Stop with **Ctrl+C**.
   ("Connection lost mid-response", stream timeout, computer slept) gets "continue" typed in
   after 15 s / 60 s / 180 s, at most 3 tries. Login, usage-limit and 403 errors are never
   retried. Off with `AGENTOS_AUTO_RESUME=0`; log at `/api/auto-resume`.
+- **Mac alerts**: a macOS notification with a sound when a live session stops working and
+  waits (finished, needs an answer, or stopped on an error). The server sends it, so no
+  browser tab is needed. It stays quiet only while the browser is the front app and shows an
+  Agent OS page. It arrives 5 to 10 s after the session stops, from "Script Editor". Off with `AGENTOS_NOTIFY=0`.
 - **Show 10 / 25 / 50 / All** selector, sorted by most-recent activity.
 - **⚠ Needs attention** toggle — filter to only sessions waiting on you (WAITING / SITTING /
   SLEEPING) across all projects.

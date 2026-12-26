@@ -26,3 +26,10 @@ updated: 2026-12-05
 - Off: `AGENTOS_AUTO_RESUME=0`. The fleet autonomy pause also stops it.
 
 Tests: `tests/test_resume_events.py`. Related: [[modules/write-plane]], [[modules/edges]].
+
+## Mac alerts (`server/notify.py`)
+- Every 5 s it reads the `api_triage` list. THINKING or DELEGATING followed by WAITING on two sweeps in a row sends one macOS notification through `osascript`.
+- Prompts autonomy will answer count as THINKING, so they send no alert.
+- No alert while the user looks at an Agent OS page. That needs both: an open `/api/events` stream (a hidden tab closes its stream) and a browser as the front app (`lsappinfo`). The stream alone is not enough: Chrome counts a page as visible when another app is in front.
+- Separate from the 🔔 Notify button, which is the browser's own alert. With both on, one event shows twice.
+- Off: `AGENTOS_NOTIFY=0`. Tests: `tests/test_notify.py`.

@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from . import (agyparser, archives, attention, autonomy, bqr, budgets,
                descriptions, emails, events, grokparser, index, ledger, models, ollamausage,
-               m365, n8n, n8n_calls, opencodeparser, overrides, parser, pins, prices, projects,
+               m365, n8n, n8n_calls, notify, opencodeparser, overrides, parser, pins, prices, projects,
                registry, resume, runner, sdkio, subagents, summaries, summarizer,
                tasks, tmuxio, workflows)
 
@@ -45,6 +45,7 @@ def _start_background():
     resume.start()     # "continue" after a transient API error (see resume.py)
     events.start()     # SSE change feed; idle until a browser subscribes
     n8n_calls.start(_session_idle, _say_any)   # finish notices for n8n calls
+    notify.start(api_triage)   # macOS alert when a session starts waiting
 
 
 @app.get("/api/events")

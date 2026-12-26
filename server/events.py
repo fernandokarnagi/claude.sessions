@@ -43,6 +43,12 @@ def unsubscribe(sub) -> None:
         _subs.discard(sub)
 
 
+def page_visible() -> bool:
+    """True while an Agent OS page is on screen: a hidden tab closes its stream."""
+    with _lock:
+        return bool(_subs)
+
+
 def publish(ev: dict) -> None:
     with _lock:
         subs = list(_subs)
