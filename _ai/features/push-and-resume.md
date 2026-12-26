@@ -12,7 +12,7 @@ updated: 2026-12-05
 - A change emits `{"sid": id}`. A `{"ping": 1}` goes out every 10 s.
 - Events carry no session data. The page refetches through its usual endpoints.
 - Stdlib only. `watchfiles` is not installed and was not added.
-- Frontend: `Live` in `app.js`. Board, World and Detail subscribe. Refetch throttled to 1/s per listener. `Live.delay()`: push up → 5 s while active, 30 s idle; push down → old 1 s / 5 s. Attention rail (`/api/triage`) also listens to push.
+- Frontend: `Live` in `app.js`. Board, World and Detail subscribe. Refetch throttled to 1/s per listener. `Live.delay()`: push up → 5 s while active, 30 s idle (a waiting SDK session counts as idle, see `Live.active()`); push down → old 1 s / 5 s. Attention rail (`/api/triage`) also listens to push.
 - Detail guards against overlapping polls (`_inPoll` / `_again`) so history never tails twice.
 
 ## Auto-resume (`server/resume.py`, `GET /api/auto-resume`)
@@ -28,7 +28,8 @@ updated: 2026-12-05
 Tests: `tests/test_resume_events.py`. Related: [[modules/write-plane]], [[modules/edges]].
 
 ## Mac alerts (`server/notify.py`)
-- Every 5 s it reads the `api_triage` list. THINKING or DELEGATING followed by WAITING on two sweeps in a row sends one macOS notification through `osascript`.
+- Every 5 s it reads the `api_triage` list. THINKING or DELEGATING followed by WAITING on two sweeps in a row shows one popup (`server/alert.js`, run by `osascript`): green finished, orange needs an answer, red error. 5 s. The ✕ or a swipe to the right (trackpad or mouse drag) closes it.
+- It is not a macOS notification, because macOS gives no control over their colour. So it ignores Do Not Disturb and leaves nothing in Notification Center.
 - Prompts autonomy will answer count as THINKING, so they send no alert.
 - No alert while the user looks at an Agent OS page. That needs both: an open `/api/events` stream (a hidden tab closes its stream) and a browser as the front app (`lsappinfo`). The stream alone is not enough: Chrome counts a page as visible when another app is in front.
 - Separate from the 🔔 Notify button, which is the browser's own alert. With both on, one event shows twice.

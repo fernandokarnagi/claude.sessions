@@ -1,5 +1,5 @@
 """
-notify.py — a macOS alert when a live session stops working and waits for you.
+notify.py — a coloured popup on the Mac (alert.js) when a live session stops working and waits for you.
 
 Runs in the server, so it needs no browser tab, and stays quiet while the user
 is looking at an Agent OS page. It reads the same list as the Attention page, where a prompt autonomy will answer itself still counts as
@@ -20,11 +20,14 @@ from typing import Callable
 from . import events, parser
 
 POLL_SECS = 5.0
+SHOW_SECS = 5
+ALERT_JS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "alert.js")
 WORKING = {"THINKING", parser.DELEGATING}
 BROWSERS = ("com.google.chrome", "com.apple.safari", "com.microsoft.edgemac",
             "org.mozilla.firefox", "com.brave.browser", "company.thebrowser.")
 
 _state: dict[str, str] = {}   # sid -> "working" | "stopped" (WAITING seen once)
+_popups: dict[int, subprocess.Popen] = {}   # position on screen -> open popup
 _started = False
 
 
@@ -59,15 +62,26 @@ def message(s: dict) -> str:
     return "Finished, waiting for you"
 
 
-def show(title: str, text: str) -> None:
+def colour(s: dict) -> str:
+    if s.get("pending_approval"):
+        return "C2410C"                # orange: needs an answer
+    return "B91C1C" if s.get("error") else "15803D"   # red: error, green: finished
+
+
+def show(title: str, text: str, hex_colour: str) -> None:
+    """Open the popup and return at once; it closes itself."""
+    for slot, p in list(_popups.items()):
+        if p.poll() is not None:
+            if p.returncode:
+                print(f"[notify] popup failed: exit {p.returncode}")
+            del _popups[slot]
+    slot = next(i for i in range(len(_popups) + 1) if i not in _popups)
     # Text goes in as arguments, never into the script: a session title is
-    # untrusted and must not be able to run AppleScript.
-    subprocess.run(
-        ["osascript", "-e", "on run argv", "-e",
-         'display notification (item 1 of argv) with title "Agent OS" '
-         'subtitle (item 2 of argv) sound name "Glass"',
-         "-e", "end run", text, title],
-        check=True, capture_output=True, timeout=10)
+    # untrusted and must not be able to run code.
+    _popups[slot] = subprocess.Popen(
+        ["osascript", "-l", "JavaScript", ALERT_JS, title, text, hex_colour,
+         str(slot), str(SHOW_SECS)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def browser_in_front() -> bool:
@@ -92,7 +106,7 @@ def sweep(sessions: list[dict]) -> None:
     if not done or watching():
         return
     for s in done:
-        show(s.get("title") or s["session_id"][:8], message(s))
+        show(s.get("title") or s["session_id"][:8], message(s), colour(s))
         print(f"[notify] {s['session_id'][:8]} {message(s)}")
 
 

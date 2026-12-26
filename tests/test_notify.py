@@ -44,13 +44,33 @@ def test_message_says_why():
     assert notify.message({}) == "Finished, waiting for you"
 
 
-def test_title_is_an_argument_not_script(monkeypatch):
-    calls = []
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: calls.append(cmd))
-    evil = '" & (do shell script "id") & "'
-    notify.show(evil, "text")
-    assert calls[0][-1] == evil
-    assert not any("do shell script" in a for a in calls[0][:-1])
+class Popup:
+    returncode = None
+
+    def __init__(self, cmd, **kw):
+        self.cmd = cmd
+
+    def poll(self):
+        return self.returncode
+
+
+def test_popups_take_free_places_and_text_stays_an_argument(monkeypatch):
+    monkeypatch.setattr(subprocess, "Popen", Popup)
+    monkeypatch.setattr(notify, "_popups", {})
+    evil = '"); $.system("id"); ("'
+    for _ in range(3):
+        notify.show(evil, "text", "15803D")
+    assert sorted(notify._popups) == [0, 1, 2]
+    assert notify._popups[0].cmd[:5] == ["osascript", "-l", "JavaScript", notify.ALERT_JS, evil]
+    notify._popups[1].returncode = 0           # closed: its place is free again
+    old = notify._popups[2]
+    notify.show("b", "text", "15803D")
+    assert sorted(notify._popups) == [0, 1, 2] and notify._popups[2] is old
+
+
+def test_colour_says_why():
+    assert len({notify.colour({"pending_approval": True}), notify.colour({"error": "x"}),
+                notify.colour({})}) == 3
 
 
 @pytest.mark.parametrize("visible, front, alerts", [

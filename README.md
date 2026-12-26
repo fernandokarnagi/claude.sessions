@@ -58,17 +58,18 @@ pytest), and starts uvicorn. Open the URL in your browser. Stop with **Ctrl+C**.
   currently live. WEB means the dashboard drove it last; it flips back to CLI the moment the
   CLI writes to that session again.
 - **Server push** — `/api/events` (SSE) says "session X changed" the moment its transcript
-  or live pane changes; the page refetches. Polling stays as a 5 s fallback, and drops back
+  or live pane changes; the page refetches. Polling stays as a 5 s fallback (30 s for a waiting SDK session), and drops back
   to ~1 s while any session is active only if the stream is down. Paused while the tab is
   hidden (unless notifications are on).
 - **Auto-resume** — a live Claude session whose turn died on a transient API error
   ("Connection lost mid-response", stream timeout, computer slept) gets "continue" typed in
   after 15 s / 60 s / 180 s, at most 3 tries. Login, usage-limit and 403 errors are never
   retried. Off with `AGENTOS_AUTO_RESUME=0`; log at `/api/auto-resume`.
-- **Mac alerts**: a macOS notification with a sound when a live session stops working and
+- **Mac alerts**: a coloured popup with a sound, top right, when a live session stops working and
   waits (finished, needs an answer, or stopped on an error). The server sends it, so no
   browser tab is needed. It stays quiet only while the browser is the front app and shows an
-  Agent OS page. It arrives 5 to 10 s after the session stops, from "Script Editor". Off with `AGENTOS_NOTIFY=0`.
+  Agent OS page. It arrives 5 to 10 s after the session stops, stays 5 s and closes with the ✕ or a swipe to the right. Green: finished. Orange: needs an answer.
+  Red: error. Off with `AGENTOS_NOTIFY=0`.
 - **Show 10 / 25 / 50 / All** selector, sorted by most-recent activity.
 - **⚠ Needs attention** toggle — filter to only sessions waiting on you (WAITING / SITTING /
   SLEEPING) across all projects.
