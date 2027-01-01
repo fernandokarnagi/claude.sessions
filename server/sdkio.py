@@ -168,10 +168,13 @@ def _open_elsewhere(sid: str) -> bool:
                           capture_output=True).returncode == 0
 
 
+_OPEN = "this session is open in tmux or a terminal — close it first"
+
+
 def _blocked(sid: str, cwd: str, resume: bool) -> Optional[dict]:
     """Why this session can't start, or None with the runner up."""
     if resume and _open_elsewhere(sid):
-        return {"ok": False, "error": "this session is open in tmux or a terminal — close it first"}
+        return {"ok": False, "error": _OPEN}
     if not cwd or not os.path.isdir(cwd):
         return {"ok": False, "error": f"project dir not found: {cwd}"}
     if not _ensure_runner():
@@ -195,12 +198,19 @@ def start_opencode(sid: str, cwd: str, model: str, env: Optional[dict] = None) -
 
 def start(sid: str, cwd: str, model: str, resume: bool = False,
           env: Optional[dict] = None) -> dict:
+    from . import parser
     if has(sid):
         return {"ok": True, "already": True}
     if err := _blocked(sid, cwd, resume):
         return err
-    res = _post("/start", {"session_id": sid, "cwd": cwd, "model": model,
-                           "resume": resume, "env": env or {}}, timeout=90)
+    target = parser.live_id(sid) if resume else sid
+    if target != sid and _open_elsewhere(target):
+        return {"ok": False, "error": _OPEN}
+    res = _post("/start" if target == sid else "/resume-fork",
+                {"session_id": sid, "cwd": cwd, "model": model, "resume": resume,
+                 "transcript": target, "env": env or {}}, timeout=90)
+    if res.get("error") == "Not Found":
+        return {"ok": False, "error": _OLD_RUNNER}
     if res.get("ok") and res.get("gateway") != (env or {}).get("ANTHROPIC_BASE_URL"):
         kill(sid)                      # a runner from before `env` ignores it
         return {"ok": False, "error": _OLD_RUNNER}

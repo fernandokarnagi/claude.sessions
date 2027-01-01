@@ -23,5 +23,6 @@ Pure, file-based, cached by mtime+size. Never writes transcripts. Part of [[arch
 ## Which transcript is live
 Claude Code can compact a session into a new transcript file (a fork) under a new id. `parser.session_path(sid)` takes the original and all its forks, and returns the file written last.
 
-> [!warning] Resuming the old id continues the original file (2027-01-01)
-> ▶ start runs `--resume` with the original id. The resumed session does not know what happened in the forks. The page used to keep showing the stale fork, so new messages looked lost. The display is fixed. The resume itself is not: it needs the newest fork's id in `sdk_runner.py`, and a runner restart.
+> [!note] Resuming a compacted session (2027-01-01)
+> ▶ start and replies to an offline session resume `parser.live_id(sid)`, the file written last. The session keeps its original id on the board. Resuming the original id instead drops everything said after the compaction. `sdkio.start` posts to `/resume-fork` for this. An older runner does not have that path, so it refuses the start instead of losing history.
+> Not covered: the archived tmux launchers in `~/App/ccoe/archive`, which pass the id straight to `claude --resume`.

@@ -106,6 +106,7 @@ def test_session_path_follows_compaction_fork(tmp_path, monkeypatch):
     (proj / "branch.jsonl").write_text(json.dumps(
         {"type": "system", "forkedFrom": {"sessionId": "new"}}) + "\n")
     assert parser.session_path("old") == str(proj / "new.jsonl")
+    assert parser.live_id("old") == "new" and parser.live_id("gone") == "gone"
     files = events._files()
     assert files["old"][1] == files["new"]       # child writes wake the root id
     # Resuming the old id later carries on in the original: the fork is now stale.

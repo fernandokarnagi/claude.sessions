@@ -199,7 +199,7 @@ class _Live:
 class Session(_Live):
     """A Claude Agent SDK session."""
 
-    def __init__(self, sid: str, cwd: str, model: str, resume: bool, env: dict):
+    def __init__(self, sid: str, cwd: str, model: str, resume: str, env: dict):
         self.moved: Optional[asyncio.Future] = None     # /clear waiting for the new id
         self.result: Optional[asyncio.Future] = None    # /usage waiting for its text
         self._reset_seen = False
@@ -211,7 +211,7 @@ class Session(_Live):
             system_prompt={"type": "preset", "preset": "claude_code"},
             setting_sources=["user", "project", "local"],
             can_use_tool=self._can_use_tool, max_buffer_size=32 * 1024 * 1024,
-            **({"resume": sid} if resume else {"session_id": sid})))
+            **({"resume": resume} if resume else {"session_id": sid})))
         super().__init__(sid, cwd, model)
 
     async def _connect(self) -> None:
@@ -516,6 +516,7 @@ class Start(BaseModel):
     cwd: str
     model: str
     resume: bool = False
+    transcript: str = ""               # resume this one instead: a compaction fork
     env: dict[str, str] = {}
 
 
@@ -562,6 +563,7 @@ def _claim(sid: str):
         _starting.discard(sid)
 
 
+@api.post("/resume-fork")             # its own path, so an older runner refuses it
 @api.post("/start")
 async def start(b: Start):
     if b.session_id in SESSIONS:
@@ -572,7 +574,8 @@ async def start(b: Start):
         raise HTTPException(409, str(e))
     with _claim(b.session_id):
         await _fresh_env()
-        await Session(b.session_id, b.cwd, b.model, b.resume, extra).ready
+        await Session(b.session_id, b.cwd, b.model,
+                      b.resume and (b.transcript or b.session_id), extra).ready
     return {"ok": True, "gateway": extra.get("ANTHROPIC_BASE_URL")}
 
 

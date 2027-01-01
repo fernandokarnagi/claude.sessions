@@ -574,3 +574,50 @@ def test_an_offline_session_starts_from_the_page(tmp_path, monkeypatch):
     work.rmdir()
     live.clear()
     assert start("opus")[0] == 409
+
+
+def test_a_compacted_session_resumes_its_newest_fork(tmp_path, monkeypatch):
+    """The original file ends at the compaction: resuming it loses what came after."""
+    from server import parser, runner
+    sent, res = [], {"ok": True}
+    monkeypatch.setattr(parser, "live_id", lambda sid: "fork" if sid == "old" else sid)
+    monkeypatch.setattr(sdkio, "has", lambda sid: False)
+    monkeypatch.setattr(sdkio, "_open_elsewhere", lambda sid: False)
+    monkeypatch.setattr(sdkio, "_ensure_runner", lambda: True)
+    monkeypatch.setattr(sdkio, "_post", lambda p, b=None, **k: sent.append((p, b)) or dict(res))
+    assert sdkio.start("old", str(tmp_path), "haiku", resume=True)["ok"]
+    assert sdkio.start("plain", str(tmp_path), "haiku", resume=True)["ok"]
+    assert [(p, b["session_id"], b["transcript"]) for p, b in sent] == [
+        ("/resume-fork", "old", "fork"), ("/start", "plain", "plain")]
+
+    # A runner from before this has no such path: nothing is resumed.
+    res = {"ok": False, "error": "Not Found"}
+    assert "out of date" in sdkio.start("old", str(tmp_path), "haiku", resume=True)["error"]
+    # The fork is already open in a terminal.
+    monkeypatch.setattr(sdkio, "_open_elsewhere", lambda sid: sid == "fork")
+    assert "close it first" in sdkio.start("old", str(tmp_path), "haiku", resume=True)["error"]
+
+    # The runner resumes the fork and keeps the session's own id.
+    async def go():
+        await sdk_runner.start(sdk_runner.Start(session_id="old", cwd="/tmp", model="haiku",
+                                                resume=True, transcript="fork"))
+        s = sdk_runner.SESSIONS["old"]
+        s._stop.set()
+        await s.task
+        return s.client.options
+    monkeypatch.setattr(sdk_runner, "_shell_env", lambda: dict(os.environ))
+    opts = asyncio.run(go())
+    assert opts.resume == "fork" and opts.session_id is None
+
+    # A reply from the page to an offline session does the same.
+    cmds = []
+
+    async def spawn(*cmd, **kw):
+        cmds.append(cmd)
+        raise FileNotFoundError
+    monkeypatch.setattr(runner.asyncio, "create_subprocess_exec", spawn)
+
+    async def turn():
+        return [e async for e in runner.run_turn("old", "hi", None)]
+    asyncio.run(turn())
+    assert cmds[0][cmds[0].index("--resume") + 1] == "fork"

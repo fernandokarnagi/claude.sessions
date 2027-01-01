@@ -58,7 +58,7 @@ async def run_turn(
     cmd = [
         CLAUDE_BIN,
         "--print", text,
-        "--resume", session_id,
+        "--resume", parser.live_id(session_id),
         "--output-format", "stream-json",
         "--verbose",
         "--permission-mode", permission_mode,

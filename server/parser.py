@@ -617,6 +617,13 @@ def session_path(session_id: str) -> Optional[str]:
     return max(fork_family(session_id), key=os.path.getmtime, default=None)
 
 
+def live_id(session_id: str) -> str:
+    """The id to resume so the conversation goes on where it stopped: that of
+    its newest compaction fork, or its own."""
+    path = session_path(session_id)
+    return os.path.basename(path)[:-6] if path else session_id
+
+
 # Claude Code (>= 2.1.337) compacts into a NEW transcript whose head carries a
 # compact_boundary system entry with forkedFrom.sessionId = the old id. The tmux
 # pane keeps the old name, so without this the board reads a dead file.
