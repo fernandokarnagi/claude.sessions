@@ -611,17 +611,10 @@ def get_summary(session_id: str) -> Optional[dict]:
 
 
 def session_path(session_id: str) -> Optional[str]:
-    """Absolute path to a session's transcript, or None."""
-    matches = glob.glob(os.path.join(PROJECTS_DIR, "*", f"{session_id}.jsonl"))
-    if not matches:
-        return None
-    path, seen = matches[0], {matches[0]}
-    while True:                       # follow compaction forks to the live file
-        child = _fork_child(path)
-        if child is None or child in seen:
-            return path
-        path = child
-        seen.add(path)
+    """Absolute path to a session's live transcript, or None: of the original and
+    its compaction forks, the one written last. Resuming an old id after a
+    compaction carries on in the original, so a fork is not always the live one."""
+    return max(fork_family(session_id), key=os.path.getmtime, default=None)
 
 
 # Claude Code (>= 2.1.337) compacts into a NEW transcript whose head carries a
@@ -683,14 +676,6 @@ def fork_family(session_id: str) -> list[str]:
     for path in out:                  # grows as descendants are found
         out += [p for p in kids.get(os.path.basename(path)[:-6], []) if p not in out]
     return out
-
-
-def _fork_child(path: str) -> Optional[str]:
-    """Newest transcript in the same project compacted out of `path`."""
-    sid = os.path.basename(path)[:-6]
-    kids = [p for p in glob.glob(os.path.join(os.path.dirname(path), "*.jsonl"))
-            if p != path and fork_parent(p) == sid]
-    return max(kids, key=os.path.getmtime, default=None)
 
 
 def tail_activities(path: str, offset: int) -> tuple[list[dict], int]:

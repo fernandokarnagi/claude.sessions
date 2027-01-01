@@ -1,7 +1,7 @@
 ---
 title: Agent OS brain
 tags: [moc, agent-os]
-updated: 2026-11-10
+updated: 2027-01-01
 ---
 
 # Agent OS brain

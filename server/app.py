@@ -17,6 +17,7 @@ import datetime
 import html as html_mod
 import json
 import os
+import subprocess
 import time
 import uuid
 
@@ -1831,6 +1832,31 @@ def api_start(session_id: str, body: StartBody):
     if not result["ok"]:
         raise HTTPException(status_code=409, detail=result["error"])
     return result
+
+
+@app.post("/api/sessions/{session_id}/open-folder")
+def api_open_folder(session_id: str):
+    """Show the session's project folder in Finder. The path comes from the
+    session's own record, never from the browser."""
+    summary = parser.get_summary(session_id)
+    if summary is None:
+        for p, known in ((agyparser, agyparser.has_conversation),
+                         (grokparser, grokparser.has_session),
+                         (opencodeparser, opencodeparser.has_session)):
+            if known(session_id):
+                summary = p.get_summary(session_id)
+                break
+    if not summary:
+        raise HTTPException(status_code=404, detail="session not found")
+    cwd = summary.get("cwd")
+    if not cwd or not os.path.isabs(cwd) or not os.path.isdir(cwd):
+        raise HTTPException(status_code=409, detail=f"project folder not found: {cwd}")
+    # -a Finder: a folder named *.app must be shown, not launched.
+    r = subprocess.run(["/usr/bin/open", "-a", "Finder", cwd],
+                       capture_output=True, text=True, timeout=10)
+    if r.returncode:
+        raise HTTPException(status_code=500, detail=r.stderr.strip() or "could not open Finder")
+    return {"ok": True}
 
 
 @app.get("/api/launchers")

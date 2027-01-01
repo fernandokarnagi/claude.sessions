@@ -30,7 +30,7 @@ _CONF_PATH = os.path.join(os.path.dirname(__file__), ".m365.json")
 SCOPE = "Mail.ReadWrite offline_access"
 GRAPH = "https://graph.microsoft.com/v1.0"
 _KC_SERVICE, _KC_ACCOUNT = "agentos-m365", "refresh_token"
-TIMEOUT = 30
+TIMEOUT = httpx.Timeout(30, connect=5)  # a dead proxy should fail fast, then go direct
 
 _lock = threading.Lock()
 _access: dict = {"token": None, "exp": 0.0}
@@ -54,7 +54,7 @@ async def _send(method: str, url: str, **kw) -> httpx.Response:
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as c:
             return await c.request(method, url, **kw)
-    except (httpx.ProxyError, httpx.ConnectError):  # proxy refused or unreachable
+    except (httpx.ProxyError, httpx.ConnectError, httpx.ConnectTimeout):  # nothing was sent yet, so a retry is safe
         async with httpx.AsyncClient(timeout=TIMEOUT, trust_env=False) as c:
             return await c.request(method, url, **kw)
 

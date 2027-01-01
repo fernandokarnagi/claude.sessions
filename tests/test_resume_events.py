@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import time
 from datetime import datetime, timezone
 
@@ -107,3 +108,9 @@ def test_session_path_follows_compaction_fork(tmp_path, monkeypatch):
     assert parser.session_path("old") == str(proj / "new.jsonl")
     files = events._files()
     assert files["old"][1] == files["new"]       # child writes wake the root id
+    # Resuming the old id later carries on in the original: the fork is now stale.
+    later = os.path.getmtime(proj / "new.jsonl") + 60
+    os.utime(proj / "old.jsonl", (later, later))
+    assert parser.session_path("old") == str(proj / "old.jsonl")
+    assert parser.session_path("new") == str(proj / "new.jsonl")
+    assert parser.session_path("gone") is None

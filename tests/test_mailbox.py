@@ -404,3 +404,31 @@ def test_reset_carries_the_mailbox_to_the_new_session_id(tmp_path, monkeypatch):
     assert new["keywords"] == ["kong"] and len(new["emails"]) == 1
     emails.rekey("s2", "s2")                      # same id: no-op
     assert len(emails.mailbox("s2")["emails"]) == 1
+
+
+def test_send_goes_direct_when_the_proxy_times_out(monkeypatch):
+    """The proxy from an old network is unreachable, not refused: httpx raises
+    ConnectTimeout, which is not a ConnectError."""
+    import httpx
+    from server import m365
+    used = []
+
+    class Client:
+        def __init__(self, timeout=None, trust_env=True):
+            self.trust_env = trust_env
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def request(self, method, url, **kw):
+            used.append(self.trust_env)
+            if self.trust_env:
+                raise httpx.ConnectTimeout("proxy gone")
+            return httpx.Response(200)
+
+    monkeypatch.setattr(m365.httpx, "AsyncClient", Client)
+    assert asyncio.run(m365._send("GET", "https://example.test")).status_code == 200
+    assert used == [True, False]

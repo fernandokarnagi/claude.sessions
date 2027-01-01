@@ -56,7 +56,7 @@ Saves attachments to `~/App/emails_attachment/...` and creates a task citing the
 Icon-only buttons with instant tooltips. Header: ⟳ pull, ↺ rescan, ✓✓ all read, 🔑 keywords, 👁 show read, ⏏/🔐 sign out/in, ✕. Reader: ⛶ full view (Esc exits), ☆, ✓, 💬, 📝 draft, ➕, ✨ summarize (popup with ↻ re-summarize). List and reader split 50/50. To/Cc collapse to one line with show more / show less.
 
 ## Gotchas
-- LAN squid proxy blocks `login.microsoftonline.com`; `_send` retries without the proxy.
+- LAN squid proxy blocks `login.microsoftonline.com`; `_send` retries without the proxy. Connecting times out after 5 s, so a proxy left over from another network also falls back to direct.
 - Don't restart the server while a pull runs ([[ops/run-and-restart]]).
 
 > [!note] Draft flow (2026-11-18)

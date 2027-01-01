@@ -19,3 +19,9 @@ Pure, file-based, cached by mtime+size. Never writes transcripts. Part of [[arch
 | `ollamausage.py` | Ollama cloud quota via signed `GET /api/usage`. |
 | `models.py` | Maps resolved model ids to launch names from `runclaude_*.sh`. Lists the launchers and runs one to resume a session (`POST /api/sessions/{id}/start`). |
 | `summarizer.py` | Throwaway `claude --print` runs for summaries, tasks and Mailbox subject matching. See [[features/mailbox]]. |
+
+## Which transcript is live
+Claude Code can compact a session into a new transcript file (a fork) under a new id. `parser.session_path(sid)` takes the original and all its forks, and returns the file written last.
+
+> [!warning] Resuming the old id continues the original file (2027-01-01)
+> ▶ start runs `--resume` with the original id. The resumed session does not know what happened in the forks. The page used to keep showing the stale fork, so new messages looked lost. The display is fixed. The resume itself is not: it needs the newest fork's id in `sdk_runner.py`, and a runner restart.
